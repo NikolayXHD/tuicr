@@ -16,7 +16,11 @@ impl VcsBackend for DummyVcs {
     fn info(&self) -> &VcsInfo {
         &self.info
     }
-    fn get_working_tree_diff(&self, _h: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_working_tree_diff(
+        &self,
+        _h: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         Err(TuicrError::NoChanges)
     }
     fn fetch_context_lines(
@@ -47,6 +51,7 @@ fn context_line(lineno: u32, content: &str) -> DiffLine {
         old_lineno: Some(lineno),
         new_lineno: Some(lineno),
         highlighted_spans: None,
+        word_diff_ranges: None,
     }
 }
 
@@ -57,6 +62,7 @@ fn addition_line(lineno: u32, content: &str) -> DiffLine {
         old_lineno: None,
         new_lineno: Some(lineno),
         highlighted_spans: None,
+        word_diff_ranges: None,
     }
 }
 
@@ -67,6 +73,7 @@ fn deletion_line(lineno: u32, content: &str) -> DiffLine {
         old_lineno: Some(lineno),
         new_lineno: None,
         highlighted_spans: None,
+        word_diff_ranges: None,
     }
 }
 

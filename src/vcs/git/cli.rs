@@ -42,6 +42,7 @@ pub struct GitCliBackend {
     untracked_cache: bool,
     fsmonitor: bool,
     whitespace_mode: DiffWhitespaceMode,
+    word_diff_min_ratio: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -53,7 +54,11 @@ enum GitContentSource<'a> {
 }
 
 impl GitCliBackend {
-    pub(super) fn discover_from(cwd: &Path, whitespace_mode: DiffWhitespaceMode) -> Result<Self> {
+    pub(super) fn discover_from(
+        cwd: &Path,
+        whitespace_mode: DiffWhitespaceMode,
+        word_diff_min_ratio: f32,
+    ) -> Result<Self> {
         let root_path =
             PathBuf::from(run_git_command(cwd, &["rev-parse", "--show-toplevel"])?.trim());
         let repo_mode = GitRepoMode::detect(&root_path)?;
@@ -81,6 +86,7 @@ impl GitCliBackend {
             untracked_cache,
             fsmonitor,
             whitespace_mode,
+            word_diff_min_ratio,
         })
     }
 
@@ -95,6 +101,7 @@ impl GitCliBackend {
         old_source: GitContentSource<'_>,
         new_source: GitContentSource<'_>,
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         // Paths and status come from Git's NUL-delimited raw records. Patch
         // headers remain display-only and may follow any user quoting/prefix
@@ -110,6 +117,8 @@ impl GitCliBackend {
             args,
             self.whitespace_mode.ignores_all(),
             highlighter,
+            word_diff,
+            self.word_diff_min_ratio,
         ) {
             Ok(files) => files,
             Err(TuicrError::NoChanges) => Vec::new(),
@@ -203,17 +212,26 @@ impl VcsBackend for GitCliBackend {
         true
     }
 
-    fn get_working_tree_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_working_tree_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         self.get_cli_diff(
             strings(["diff", "--no-ext-diff", "--binary", "HEAD", "--"]),
             true,
             GitContentSource::Revision("HEAD"),
             GitContentSource::Workdir,
             highlighter,
+            word_diff,
         )
     }
 
-    fn get_staged_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_staged_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         let old_source =
             if run_git_command(&self.root_path, &["rev-parse", "--verify", "HEAD"]).is_ok() {
                 GitContentSource::Revision("HEAD")
@@ -226,16 +244,22 @@ impl VcsBackend for GitCliBackend {
             old_source,
             GitContentSource::Index,
             highlighter,
+            word_diff,
         )
     }
 
-    fn get_unstaged_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_unstaged_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         self.get_cli_diff(
             strings(["diff", "--no-ext-diff", "--binary", "--"]),
             true,
             GitContentSource::Index,
             GitContentSource::Workdir,
             highlighter,
+            word_diff,
         )
     }
 
@@ -331,6 +355,7 @@ impl VcsBackend for GitCliBackend {
         &self,
         revision_range: &ResolvedRevisionRange<'_>,
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         if revision_range.commit_ids.is_empty() {
             return Err(TuicrError::NoChanges);
@@ -359,6 +384,7 @@ impl VcsBackend for GitCliBackend {
             GitContentSource::Revision(&base_rev),
             GitContentSource::Revision(&newest_rev),
             highlighter,
+            word_diff,
         )
     }
 
@@ -383,6 +409,7 @@ impl VcsBackend for GitCliBackend {
         &self,
         commit_ids: &[String],
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         if commit_ids.is_empty() {
             return Err(TuicrError::NoChanges);
@@ -401,6 +428,7 @@ impl VcsBackend for GitCliBackend {
             GitContentSource::Revision(&base_rev),
             GitContentSource::Workdir,
             highlighter,
+            word_diff,
         )
     }
 
@@ -624,6 +652,8 @@ fn run_git_diff_command(
     args: Vec<String>,
     suppress_header_only_content_changes: bool,
     highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    region_min_ratio: f32,
 ) -> Result<Vec<DiffFile>> {
     let output = run_git_diff_bytes(workdir, &args, &[])?;
     let patches = match parse_raw_patch_output(&output) {
@@ -633,7 +663,7 @@ fn run_git_diff_command(
         }
         Err(error) => return Err(error),
     };
-    diff_parser::parse_file_patches(patches, highlighter)
+    diff_parser::parse_file_patches(patches, highlighter, word_diff, region_min_ratio)
 }
 
 fn run_git_diff_bytes(workdir: &Path, args: &[String], pathspecs: &[&Path]) -> Result<Vec<u8>> {
@@ -825,6 +855,9 @@ fn build_untracked_diff_file(
                 Some(idx),
                 LineOrigin::Addition,
             ),
+            // An untracked file is all additions; there is no old side to
+            // pair against.
+            word_diff_ranges: None,
         })
         .collect();
 
@@ -1362,8 +1395,12 @@ mod tests {
         git(workdir, &["sparse-checkout", "reapply", "--sparse-index"]);
         git(workdir, &["config", "advice.sparseIndexExpanded", "false"]);
 
-        let backend = GitCliBackend::discover_from(workdir, DiffWhitespaceMode::Normal)
-            .expect("failed to discover backend");
+        let backend = GitCliBackend::discover_from(
+            workdir,
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("failed to discover backend");
         (temp_dir, backend, vec![first_id, second_id])
     }
 
@@ -1404,8 +1441,12 @@ mod tests {
         git(workdir, &["add", "staged.txt"]);
         write_file(workdir, "untracked.txt", "untracked\n");
 
-        let cli_backend = GitCliBackend::discover_from(workdir, DiffWhitespaceMode::Normal)
-            .expect("failed to discover cli backend");
+        let cli_backend = GitCliBackend::discover_from(
+            workdir,
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("failed to discover cli backend");
         let repo = git2::Repository::open(workdir).expect("failed to open git2 repo");
         (temp_dir, cli_backend, repo, vec![first_id, second_id])
     }
@@ -1452,8 +1493,12 @@ mod tests {
             .trim()
             .to_string();
 
-        let cli_backend = GitCliBackend::discover_from(workdir, DiffWhitespaceMode::Normal)
-            .expect("failed to discover cli backend");
+        let cli_backend = GitCliBackend::discover_from(
+            workdir,
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("failed to discover cli backend");
         let repo = git2::Repository::open(workdir).expect("failed to open git2 repo");
         (temp_dir, cli_backend, repo, left_id, right_id)
     }
@@ -1520,6 +1565,7 @@ mod tests {
                     RevisionDiffTarget::CommitList,
                 ),
                 &SyntaxHighlighter::default(),
+                true,
             )
             .expect("failed to get sparse commit range diff");
 
@@ -1535,7 +1581,7 @@ mod tests {
         let (_temp_dir, backend, _ids) = setup_sparse_index_repo();
 
         assert!(matches!(
-            backend.get_working_tree_diff(&SyntaxHighlighter::default()),
+            backend.get_working_tree_diff(&SyntaxHighlighter::default(), true),
             Err(TuicrError::NoChanges)
         ));
     }
@@ -1549,7 +1595,7 @@ mod tests {
         write_file(workdir, "hidden/outside.txt", "outside cone\n");
 
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("failed to get sparse working tree diff");
 
         let paths: Vec<_> = files
@@ -1589,10 +1635,14 @@ mod tests {
         );
         fs::write(&binary_path, [0, 1, 9, 3]).unwrap();
 
-        let backend = GitCliBackend::discover_from(workdir, DiffWhitespaceMode::Normal)
-            .expect("failed to discover CLI backend");
+        let backend = GitCliBackend::discover_from(
+            workdir,
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("failed to discover CLI backend");
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("failed to parse structured Git diff");
 
         assert!(files.iter().any(|file| {
@@ -1627,7 +1677,7 @@ mod tests {
             .stage_file(Path::new("keep/file.txt"))
             .expect("failed to stage file");
         let files = backend
-            .get_staged_diff(&SyntaxHighlighter::default())
+            .get_staged_diff(&SyntaxHighlighter::default(), true)
             .expect("failed to get sparse staged diff");
 
         assert_eq!(files.len(), 1);
@@ -1662,8 +1712,12 @@ mod tests {
         git(workdir, &["init"]);
         git(workdir, &["config", "status.showUntrackedFiles", "no"]);
         write_file(workdir, "untracked.txt", "untracked\n");
-        let backend = GitCliBackend::discover_from(workdir, DiffWhitespaceMode::Normal)
-            .expect("failed to discover cli backend");
+        let backend = GitCliBackend::discover_from(
+            workdir,
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("failed to discover cli backend");
 
         let status = backend
             .get_change_status()
@@ -1714,22 +1768,46 @@ mod tests {
         let highlighter = SyntaxHighlighter::default();
 
         assert_eq!(
-            summarize_files(cli_backend.get_working_tree_diff(&highlighter).unwrap()),
             summarize_files(
-                diff::get_working_tree_diff(&repo, DiffWhitespaceMode::Normal, &highlighter)
+                cli_backend
+                    .get_working_tree_diff(&highlighter, true)
                     .unwrap()
+            ),
+            summarize_files(
+                diff::get_working_tree_diff(
+                    &repo,
+                    DiffWhitespaceMode::Normal,
+                    &highlighter,
+                    true,
+                    crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO
+                )
+                .unwrap()
             )
         );
         assert_eq!(
-            summarize_files(cli_backend.get_staged_diff(&highlighter).unwrap()),
+            summarize_files(cli_backend.get_staged_diff(&highlighter, true).unwrap()),
             summarize_files(
-                diff::get_staged_diff(&repo, DiffWhitespaceMode::Normal, &highlighter).unwrap()
+                diff::get_staged_diff(
+                    &repo,
+                    DiffWhitespaceMode::Normal,
+                    &highlighter,
+                    true,
+                    crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO
+                )
+                .unwrap()
             )
         );
         assert_eq!(
-            summarize_files(cli_backend.get_unstaged_diff(&highlighter).unwrap()),
+            summarize_files(cli_backend.get_unstaged_diff(&highlighter, true).unwrap()),
             summarize_files(
-                diff::get_unstaged_diff(&repo, DiffWhitespaceMode::Normal, &highlighter).unwrap()
+                diff::get_unstaged_diff(
+                    &repo,
+                    DiffWhitespaceMode::Normal,
+                    &highlighter,
+                    true,
+                    crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO
+                )
+                .unwrap()
             )
         );
         assert_eq!(
@@ -1740,7 +1818,8 @@ mod tests {
                             vec![ids[1].clone()],
                             RevisionDiffTarget::CommitList,
                         ),
-                        &highlighter
+                        &highlighter,
+                        true,
                     )
                     .unwrap()
             ),
@@ -1753,6 +1832,8 @@ mod tests {
                     ),
                     DiffWhitespaceMode::Normal,
                     &highlighter,
+                    true,
+                    crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO
                 )
                 .unwrap()
             )
@@ -1760,7 +1841,7 @@ mod tests {
         assert_eq!(
             summarize_files(
                 cli_backend
-                    .get_working_tree_with_commits_diff(&[ids[1].clone()], &highlighter)
+                    .get_working_tree_with_commits_diff(&[ids[1].clone()], &highlighter, true)
                     .unwrap()
             ),
             summarize_files(
@@ -1769,6 +1850,8 @@ mod tests {
                     &[ids[1].clone()],
                     DiffWhitespaceMode::Normal,
                     &highlighter,
+                    true,
+                    crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO
                 )
                 .unwrap()
             )
@@ -1827,7 +1910,7 @@ mod tests {
             }
         );
         let cli_files = cli_backend
-            .get_commit_range_diff(&cli_range, &highlighter)
+            .get_commit_range_diff(&cli_range, &highlighter, true)
             .expect("failed to get cli range diff");
 
         let libgit2_range =
@@ -1844,6 +1927,8 @@ mod tests {
             &libgit2_range,
             DiffWhitespaceMode::Normal,
             &highlighter,
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("failed to get libgit2 range diff");
 
@@ -1878,18 +1963,22 @@ mod tests {
         git(workdir, &["add", "."]);
         git(workdir, &["commit", "-m", "initial"]);
 
-        let backend = GitCliBackend::discover_from(workdir, DiffWhitespaceMode::IgnoreAll)
-            .expect("failed to discover cli backend");
+        let backend = GitCliBackend::discover_from(
+            workdir,
+            DiffWhitespaceMode::IgnoreAll,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("failed to discover cli backend");
 
         write_file(workdir, "file.txt", " alpha \n beta\n");
         assert!(matches!(
-            backend.get_working_tree_diff(&SyntaxHighlighter::default()),
+            backend.get_working_tree_diff(&SyntaxHighlighter::default(), true),
             Err(TuicrError::NoChanges)
         ));
 
         write_file(workdir, "file.txt", " alpha \ngamma\n");
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("non-whitespace edit should still produce a diff");
         assert_eq!(files.len(), 1);
     }
@@ -1912,10 +2001,14 @@ mod tests {
         write_file(workdir, "whitespace.txt", " alpha \n beta\n");
         write_file(workdir, substantive_path, "after\n");
 
-        let backend = GitCliBackend::discover_from(workdir, DiffWhitespaceMode::IgnoreAll)
-            .expect("failed to discover cli backend");
+        let backend = GitCliBackend::discover_from(
+            workdir,
+            DiffWhitespaceMode::IgnoreAll,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("failed to discover cli backend");
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("substantive edit should produce a diff");
 
         assert_eq!(files.len(), 1);

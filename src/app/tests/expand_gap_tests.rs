@@ -13,7 +13,11 @@ impl VcsBackend for MockVcs {
         &self.info
     }
 
-    fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_working_tree_diff(
+        &self,
+        _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         Err(TuicrError::NoChanges)
     }
 
@@ -33,6 +37,7 @@ impl VcsBackend for MockVcs {
                 old_lineno: Some(line_num),
                 new_lineno: Some(line_num),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             });
         }
         Ok(result)
@@ -57,6 +62,7 @@ fn make_hunk(new_start: u32, new_count: u32) -> DiffHunk {
             old_lineno: Some(new_start + i),
             new_lineno: Some(new_start + i),
             highlighted_spans: None,
+            word_diff_ranges: None,
         });
     }
     DiffHunk {

@@ -97,6 +97,27 @@ you to the next unreviewed file, wrapping at the end. A hidden file cannot be
 un-reviewed, because `r` can no longer reach it — `:set reviewed` brings it back.
 Start a session with them hidden via `show_reviewed = false` in `config.toml`.
 
+### Word-level highlighting
+
+Inside a paired deletion/addition line, tuicr paints just the tokens that changed
+with the row's *other* background: a line paints one of two background tones and
+shows the other one in the band beside its line number, and the emphasis reuses
+the band's tone. So `5000` → `5_000` reads as a one-word edit without adding a
+color key to the theme. Enabled by default; `:set word-diff!` (or the bare
+`:word-diff`) toggles it and `word_diff = false` in `config.toml` starts with it
+off.
+
+Which lines pair and which tokens changed is decided by the `similar` crate's
+inline diff, not by a tuicr heuristic: block lines the library leaves unpaired
+come back fully emphasized, and a replace region it judges too dissimilar to
+refine gets no highlight at all. That judgement is one number, the library's
+`min_ratio`, and `word_diff_min_ratio` in the config passes a different one:
+at its `0.5` a paragraph whose lines were merely rewrapped — ten lines reviewed
+against four — loses the highlight completely, while `0.4` brings it back at
+the cost of emphasizing less similar pairs. The ranges are computed while the
+diff is parsed, so toggling recomputes them for what is already loaded instead
+of re-reading the VCS diff.
+
 ### Search
 
 `/` moves only the tree selection to the next matching path, expanding collapsed
@@ -222,6 +243,9 @@ In command mode,
 | `:set reviewed` | Show files already marked reviewed |
 | `:set noreviewed` | Hide files already marked reviewed |
 | `:set reviewed!` / `:reviewed` | Toggle files already marked reviewed |
+| `:set word-diff` | Enable word-level highlighting of changed tokens |
+| `:set noword-diff` | Disable word-level highlighting |
+| `:set word-diff!` / `:word-diff` | Toggle word-level highlighting |
 | `:clear` | Clear all comments |
 | `:clearc` | Clear comments without clearing reviewed marks |
 | `:help` (`:h`) | Open the help screen |

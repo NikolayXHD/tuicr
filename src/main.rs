@@ -194,6 +194,19 @@ fn main() -> anyhow::Result<()> {
         Some("oldest") => app::CommitSelectionStart::Oldest,
         _ => app::CommitSelectionStart::All,
     };
+    // Read before `App::new`: the startup paths materialize their first diff
+    // there, and a parse only computes word-level ranges when the flag is on.
+    let word_diff = config_outcome
+        .config
+        .as_ref()
+        .and_then(|cfg| cfg.word_diff)
+        .unwrap_or(true);
+    let word_diff_min_ratio = config_outcome
+        .config
+        .as_ref()
+        .and_then(|cfg| cfg.word_diff_min_ratio)
+        .map(|ratio| ratio as f32)
+        .unwrap_or(tuicr::vcs::DEFAULT_REGION_MIN_RATIO);
 
     let mut app = match profile::time("startup.app_init", || {
         App::new(
@@ -221,6 +234,8 @@ fn main() -> anyhow::Result<()> {
                     .unwrap_or(true),
                 git_backend_preference,
                 diff_whitespace_mode,
+                word_diff,
+                word_diff_min_ratio,
                 commit_selection,
                 pr_target: cli_args.pr_target.as_deref(),
                 repo_url_override: cli_args
@@ -343,6 +358,8 @@ fn main() -> anyhow::Result<()> {
         if let Some(wrap) = cfg.wrap {
             app.diff_state.wrap_lines = wrap;
         }
+        // `word_diff` is applied through `AppStartupOptions` above, because the
+        // first diff is already parsed by the time this block runs.
         app.relative_line_numbers = cfg.relative_line_numbers.unwrap_or(false);
         // Open in single-file view when the user opts in. Pristine
         // `--all-files` already turned it on inside `App::new`, so we

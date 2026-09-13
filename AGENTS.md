@@ -36,6 +36,7 @@ src/
 │   ├── mod.rs           # detect_vcs(): auto-detect VCS (jj first, then git, then hg)
 │   ├── traits.rs        # VcsBackend trait, VcsInfo, VcsType, CommitInfo
 │   ├── diff_parser.rs   # Strict, count-driven hunk parser over structured FilePatch values
+│   ├── word_diff.rs     # Word-level (intra-line) highlight ranges from `similar` inline changes
 │   ├── git/             # Git backend selector (libgit2 by default, CLI for sparse/opt-in)
 │   │   ├── mod.rs       # GitBackend wrapper, backend preference, repo mode detection
 │   │   ├── cli.rs       # Git CLI backend used for sparse checkouts and backend = "cli"
@@ -212,6 +213,7 @@ Repository-managed agent integrations:
 6. **Persistence**: active TUI sessions, comment submit, and `:w` save the session JSON to `~/.local/share/tuicr/reviews/`; library callers use `ReviewStore`. Open TUI sessions are also recorded in `active_sessions.json` beside `index.json` with pid, slug, path, and last-seen timestamp. TUI-created empty session files are deleted on normal exit if they still contain no comments and no reviewed files.
 7. **Reload diff/session**: synchronous local reloads re-run VCS diff loading and `.tuicrignore` filtering. Full reloads persist resulting file hashes and invalidated review markers without saving unrelated dirty state; strict commit subsets remain live-only. Manual `:e` also reloads persisted comments before applying the diff.
 8. **Export**: `:clip` (alias `:export`) calls `export_to_clipboard()`, generating markdown and copying it to the clipboard (or stdout with `--stdout` flag)
+9. **Word-level diff**: the parse layer (`vcs::word_diff`, called from `diff_parser::parse_hunk` and `git::diff::parse_hunks`) turns each hunk's deletion and addition blocks into per-line byte ranges of changed tokens, stored on `DiffLine::word_diff_ranges`. Both renderers paint those ranges, before the search layer, with the row background the line does not use (`styles::word_diff_style`), gated on `App::word_diff`; `:set word-diff` / `:set noword-diff` / `:set word-diff!` (`:word-diff`) flip the flag and recompute what is loaded, including the `range_diff_files` and `commit_diff_cache` clones.
 
 ### Important Implementation Details
 
@@ -237,6 +239,9 @@ Repository-managed agent integrations:
 - `toml`: User config parsing
 - `arboard`: Clipboard access
 - `ignore`: Gitignore-style matcher for `.tuicrignore`
+- `similar` (features `inline` + `unicode`): word-level diff inside a hunk's deletion and
+  addition blocks. Pairing, similarity thresholds and tokenization are the library's; tuicr
+  only maps its per-line inline changes onto byte ranges and paints them
 - `chrono`: Timestamps
 - `thiserror` + `anyhow`: Error handling
 
@@ -343,6 +348,9 @@ These are non-obvious things the implementation chain hit. Worth preserving for 
 19. **Gitea clamps `limit` to its `MaxResponseItems` setting** (default 50, instance-configurable). Requesting `limit=100` and stopping when fewer than 100 rows come back silently truncates at the first page. Pagination must drive off `X-Total-Count` and fall back to reading until a page comes up short *relative to the first page's size*, never relative to what was asked for. A truncated `/pulls/{n}/files` list is especially bad: it is paired positionally with the `.diff` text, so a short read turns into a hard "metadata records but N patch blocks" mismatch.
 
 20. **Gitea reports a mode-only change as file status `unchanged`.** It still emits a `diff --git` block, so the file must stay in the metadata list or every later file pairs against the wrong patch.
+
+21. **Word-diff ranges come per block line from `similar`.** Each non-equal `InlineChange` carries exactly one side — `old_index` on a deletion line, `new_index` on an addition line; equal regions carry both but emphasize nothing and are skipped. The indexes are relative to the hunk's *block*, not the hunk, so they must be mapped back through a per-origin counter. A line's `values()` concatenate to `content` plus the block's trailing `\n`, which the library never emphasizes — accumulate offsets over every value and only emit ranges for the emphasized ones, or the offsets are wrong. The library decides what pairs, through its refinement algorithm `Algorithm::Patience` and one threshold: a replace region is refined only if the region's own ratio clears `min_ratio`. That value is the config's `word_diff_min_ratio`, defaulting to the library's own `0.5` (`DEFAULT_REGION_MIN_RATIO` in `src/vcs/word_diff.rs`); lowering it (0.4 is enough for rewrapped prose, which `0.5` rejects outright — a paragraph reviewed as ten lines against four came back with no emphasis at all) trades silence for emphasis on less similar pairs. A region the library declines to refine gets no highlight at all, and an unpaired extra line of a refined region comes back fully emphasized: that is library behavior, not a bug, and pairing heuristics or further thresholds of tuicr's own are out of bounds.
+22. **`word_diff` has to reach `App::new`.** The startup paths (`-r`, `--file`, `tuicr pr <target>`) materialize their first diff before `main` applies the rest of the config, so the value travels through `AppStartupOptions`; applying it with the other config keys would silently ignore `word_diff = false` on the first screen. The flag lives on `App`, not `DiffState`, because every load path resets `DiffState` and a `:set` toggle would revert.
 
 ### Keeping Docs Updated
 

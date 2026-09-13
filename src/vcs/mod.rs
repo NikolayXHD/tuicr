@@ -19,6 +19,8 @@ mod jj;
 pub mod pr_noop;
 pub mod pristine;
 pub(crate) mod traits;
+pub(crate) mod word_diff;
+pub use word_diff::DEFAULT_REGION_MIN_RATIO;
 
 pub use file::FileBackend;
 pub use git::{GitBackend, GitBackendPreference};
@@ -89,6 +91,7 @@ pub(crate) fn slice_context_lines(content: &str, start_line: u32, end_line: u32)
             old_lineno: Some(line_num),
             new_lineno: Some(line_num),
             highlighted_spans: None,
+            word_diff_ranges: None,
         });
     }
     result
@@ -328,19 +331,22 @@ fn apply_full_file_spans(
 pub fn detect_vcs(
     git_backend_preference: GitBackendPreference,
     whitespace_mode: DiffWhitespaceMode,
+    word_diff_min_ratio: f32,
 ) -> Result<Box<dyn VcsBackend>> {
     // Try jj first since jj repos are Git-backed
-    if let Ok(backend) = JjBackend::discover(whitespace_mode) {
+    if let Ok(backend) = JjBackend::discover(whitespace_mode, word_diff_min_ratio) {
         return Ok(Box::new(backend));
     }
 
     // Try git
-    if let Ok(backend) = GitBackend::discover(git_backend_preference, whitespace_mode) {
+    if let Ok(backend) =
+        GitBackend::discover(git_backend_preference, whitespace_mode, word_diff_min_ratio)
+    {
         return Ok(Box::new(backend));
     }
 
     // Try hg
-    if let Ok(backend) = HgBackend::discover(whitespace_mode) {
+    if let Ok(backend) = HgBackend::discover(whitespace_mode, word_diff_min_ratio) {
         return Ok(Box::new(backend));
     }
 
@@ -356,7 +362,7 @@ mod tests {
     #[test]
     fn exports_are_accessible() {
         // Verify that public types are properly exported
-        let _: fn(GitBackendPreference, DiffWhitespaceMode) -> Result<Box<dyn VcsBackend>> =
+        let _: fn(GitBackendPreference, DiffWhitespaceMode, f32) -> Result<Box<dyn VcsBackend>> =
             detect_vcs;
 
         // VcsInfo can be constructed
@@ -387,7 +393,11 @@ mod tests {
         // Note: This test may pass or fail depending on where tests are run
         // In CI or outside a repo, it should fail with NotARepository
         // Inside the tuicr repo (which is git), it will succeed
-        let result = detect_vcs(GitBackendPreference::Libgit2, DiffWhitespaceMode::Normal);
+        let result = detect_vcs(
+            GitBackendPreference::Libgit2,
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        );
 
         // We just verify the function runs without panic
         // The actual result depends on the environment
@@ -433,6 +443,7 @@ mod tests {
                     old_lineno: Some(target_line),
                     new_lineno: None,
                     highlighted_spans: None,
+                    word_diff_ranges: None,
                 },
                 DiffLine {
                     origin: LineOrigin::Addition,
@@ -440,6 +451,7 @@ mod tests {
                     old_lineno: None,
                     new_lineno: Some(target_line),
                     highlighted_spans: None,
+                    word_diff_ranges: None,
                 },
             ],
             old_start: target_line,

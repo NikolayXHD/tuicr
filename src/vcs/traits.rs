@@ -175,17 +175,32 @@ pub trait VcsBackend: Send {
     }
 
     /// Get the working tree diff (staged + unstaged changes)
-    fn get_working_tree_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>>;
+    ///
+    /// `word_diff` enables word-level highlight ranges; callers that only
+    /// compare diff fingerprints pass `false` to skip that work.
+    fn get_working_tree_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        word_diff: bool,
+    ) -> Result<Vec<DiffFile>>;
 
     /// Get the staged diff (index vs HEAD)
-    fn get_staged_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_staged_diff(
+        &self,
+        _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         Err(crate::error::TuicrError::UnsupportedOperation(
             "Staged diff not supported for this VCS".into(),
         ))
     }
 
     /// Get the unstaged diff (working tree vs index)
-    fn get_unstaged_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_unstaged_diff(
+        &self,
+        _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         Err(crate::error::TuicrError::UnsupportedOperation(
             "Unstaged diff not supported for this VCS".into(),
         ))
@@ -249,6 +264,7 @@ pub trait VcsBackend: Send {
         &self,
         _revision_range: &ResolvedRevisionRange<'_>,
         _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         Err(crate::error::TuicrError::UnsupportedOperation(
             "Commit range diff not supported for this VCS".into(),
@@ -268,6 +284,7 @@ pub trait VcsBackend: Send {
         &self,
         _commit_ids: &[String],
         _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         Err(crate::error::TuicrError::UnsupportedOperation(
             "Working tree + commits diff not supported for this VCS".into(),

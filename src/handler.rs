@@ -69,6 +69,12 @@ const COMMAND_SPECS: &[CommandSpec] = &[
         &["reviewed", "set reviewed!"],
         CommandKind::ToggleShowReviewed,
     ),
+    CommandSpec::new(&["set word-diff"], CommandKind::SetWordDiff(true)),
+    CommandSpec::new(&["set noword-diff"], CommandKind::SetWordDiff(false)),
+    CommandSpec::new(
+        &["word-diff", "set word-diff!"],
+        CommandKind::ToggleWordDiff,
+    ),
     CommandSpec::new(&["diff"], CommandKind::Diff),
     CommandSpec::new(&["focus", "f"], CommandKind::Focus),
     CommandSpec::new(&["stage"], CommandKind::Stage),
@@ -153,6 +159,8 @@ enum CommandKind {
     ToggleCommits,
     SetShowReviewed(bool),
     ToggleShowReviewed,
+    SetWordDiff(bool),
+    ToggleWordDiff,
     Diff,
     Focus,
     Stage,
@@ -949,6 +957,14 @@ fn dispatch_command(app: &mut App, kind: CommandKind) -> CommandAfterDispatch {
         }
         CommandKind::ToggleShowReviewed => {
             app.toggle_show_reviewed();
+            CommandAfterDispatch::ExitCommandMode
+        }
+        CommandKind::SetWordDiff(enabled) => {
+            app.set_word_diff(enabled);
+            CommandAfterDispatch::ExitCommandMode
+        }
+        CommandKind::ToggleWordDiff => {
+            app.toggle_word_diff();
             CommandAfterDispatch::ExitCommandMode
         }
         CommandKind::Diff => {
@@ -1876,6 +1892,28 @@ mod command_tests {
         assert_eq!(
             command_spec_for("reviewed").map(|spec| spec.kind),
             Some(CommandKind::ToggleShowReviewed)
+        );
+    }
+
+    #[test]
+    fn parses_every_word_diff_command_form() {
+        // Mirrors `:set reviewed` / `:set noreviewed` / `:set reviewed!`, plus a
+        // bare toggle alias in the shape of `:wrap`.
+        assert_eq!(
+            command_spec_for("set word-diff").map(|spec| spec.kind),
+            Some(CommandKind::SetWordDiff(true))
+        );
+        assert_eq!(
+            command_spec_for("set noword-diff").map(|spec| spec.kind),
+            Some(CommandKind::SetWordDiff(false))
+        );
+        assert_eq!(
+            command_spec_for("set word-diff!").map(|spec| spec.kind),
+            Some(CommandKind::ToggleWordDiff)
+        );
+        assert_eq!(
+            command_spec_for("word-diff").map(|spec| spec.kind),
+            Some(CommandKind::ToggleWordDiff)
         );
     }
 }

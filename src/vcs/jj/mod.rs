@@ -44,11 +44,12 @@ fn parse_description(desc: &str) -> (String, Option<String>) {
 pub struct JjBackend {
     info: VcsInfo,
     whitespace_mode: DiffWhitespaceMode,
+    word_diff_min_ratio: f32,
 }
 
 impl JjBackend {
     /// Discover a Jujutsu repository from the current directory
-    pub fn discover(whitespace_mode: DiffWhitespaceMode) -> Result<Self> {
+    pub fn discover(whitespace_mode: DiffWhitespaceMode, word_diff_min_ratio: f32) -> Result<Self> {
         // Use `jj root` to find the repository root
         // This handles being called from subdirectories
         let root_output = Command::new("jj")
@@ -62,11 +63,15 @@ impl JjBackend {
 
         let root_path = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());
 
-        Self::from_path(root_path, whitespace_mode)
+        Self::from_path(root_path, whitespace_mode, word_diff_min_ratio)
     }
 
     /// Create backend from a known path (used by discover and tests)
-    fn from_path(root_path: PathBuf, whitespace_mode: DiffWhitespaceMode) -> Result<Self> {
+    fn from_path(
+        root_path: PathBuf,
+        whitespace_mode: DiffWhitespaceMode,
+        word_diff_min_ratio: f32,
+    ) -> Result<Self> {
         // Canonicalize to resolve symlinks (e.g., /var -> /private/var on macOS)
         let root_path = root_path.canonicalize().unwrap_or(root_path);
 
@@ -124,6 +129,7 @@ impl JjBackend {
         Ok(Self {
             info,
             whitespace_mode,
+            word_diff_min_ratio,
         })
     }
 
@@ -143,6 +149,7 @@ impl JjBackend {
         &self,
         diff_args: &[&str],
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         let args = self.diff_args(diff_args);
         let mut metadata_args: Vec<&str> = args.iter().copied().collect();
@@ -160,7 +167,7 @@ impl JjBackend {
         patch_args.extend(["--git", "--ignore-working-copy"]);
         let patch = run_jj_command(&self.info.root_path, patch_args)?;
         let patches = pair_metadata_with_patch(metadata, patch.as_bytes())?;
-        diff_parser::parse_file_patches(patches, highlighter)
+        diff_parser::parse_file_patches(patches, highlighter, word_diff, self.word_diff_min_ratio)
     }
 }
 
@@ -210,8 +217,12 @@ impl VcsBackend for JjBackend {
         &self.info
     }
 
-    fn get_working_tree_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
-        let mut files = self.load_diff(&["diff"], highlighter)?;
+    fn get_working_tree_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
+        let mut files = self.load_diff(&["diff"], highlighter, word_diff)?;
         apply_container_full_file_highlight(
             &self.info.root_path,
             "@-",
@@ -367,6 +378,7 @@ impl VcsBackend for JjBackend {
         &self,
         revision_range: &ResolvedRevisionRange<'_>,
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         let commit_ids = &revision_range.commit_ids;
         if commit_ids.is_empty() {
@@ -381,7 +393,7 @@ impl VcsBackend for JjBackend {
         // In jj, we use {commit}- to get the parent(s)
         let from_rev = format!("{}-", oldest);
         let diff_args = ["diff", "--from", &from_rev, "--to", newest];
-        let mut files = self.load_diff(&diff_args, highlighter)?;
+        let mut files = self.load_diff(&diff_args, highlighter, word_diff)?;
         apply_container_full_file_highlight(
             &self.info.root_path,
             &from_rev,
@@ -448,6 +460,7 @@ impl VcsBackend for JjBackend {
         &self,
         commit_ids: &[String],
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         if commit_ids.is_empty() {
             return Err(TuicrError::NoChanges);
@@ -459,7 +472,7 @@ impl VcsBackend for JjBackend {
         // Diff from the parent of the oldest commit to the working copy (@)
         let from_rev = format!("{}-", oldest);
         let diff_args = ["diff", "--from", &from_rev, "--to", "@"];
-        let mut files = self.load_diff(&diff_args, highlighter)?;
+        let mut files = self.load_diff(&diff_args, highlighter, word_diff)?;
         apply_container_full_file_highlight(
             &self.info.root_path,
             &from_rev,
@@ -609,7 +622,11 @@ mod tests {
 
         let root_path = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());
 
-        JjBackend::from_path(root_path, DiffWhitespaceMode::Normal)
+        JjBackend::from_path(
+            root_path,
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
     }
 
     /// Create a temporary jj repo for testing.
@@ -692,8 +709,12 @@ mod tests {
         };
 
         // Use from_path directly to avoid set_current_dir race conditions
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
 
         // Canonicalize temp path to handle macOS /var -> /private/var symlink
         let expected_path = temp.path().canonicalize().unwrap();
@@ -701,7 +722,7 @@ mod tests {
         assert_eq!(backend.info().vcs_type, VcsType::Jujutsu);
 
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("Failed to get diff");
 
         assert_eq!(files.len(), 1);
@@ -728,10 +749,14 @@ mod tests {
             .unwrap();
         fs::write(temp.path().join(&path), "base\nchanged\n").unwrap();
 
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("structured jj diff should parse");
 
         assert_eq!(files.len(), 1);
@@ -747,12 +772,15 @@ mod tests {
 
         fs::write(temp.path().join("hello.txt"), " hello world \n")
             .expect("Failed to write whitespace-only edit");
-        let backend =
-            JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::IgnoreAll)
-                .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::IgnoreAll,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
 
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("whitespace-only edit may surface as a no-op diff file");
         assert_eq!(files.len(), 1);
         assert!(files[0].hunks.is_empty());
@@ -760,7 +788,7 @@ mod tests {
         fs::write(temp.path().join("hello.txt"), " hello ship \n")
             .expect("Failed to write non-whitespace edit");
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("non-whitespace edit should still produce a diff");
         assert_eq!(files.len(), 1);
     }
@@ -785,9 +813,12 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
 
-        let backend =
-            JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::IgnoreAll)
-                .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::IgnoreAll,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
         let commits = backend
             .get_recent_commits(0, 10)
             .expect("Failed to get commits");
@@ -800,6 +831,7 @@ mod tests {
             .get_working_tree_with_commits_diff(
                 std::slice::from_ref(&whitespace_commit.id),
                 &SyntaxHighlighter::default(),
+                true,
             )
             .expect("whitespace-only edit may surface as a no-op diff file");
         assert_eq!(files.len(), 1);
@@ -811,6 +843,7 @@ mod tests {
             .get_working_tree_with_commits_diff(
                 std::slice::from_ref(&whitespace_commit.id),
                 &SyntaxHighlighter::default(),
+                true,
             )
             .expect("non-whitespace edit should still produce a diff");
         assert_eq!(files.len(), 1);
@@ -824,8 +857,12 @@ mod tests {
         };
 
         // Use from_path directly to avoid set_current_dir race conditions
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
 
         // Canonicalize temp path to handle macOS /var -> /private/var symlink
         let expected_path = temp.path().canonicalize().unwrap();
@@ -900,8 +937,12 @@ mod tests {
             return;
         };
 
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
 
         let commits = backend
             .get_recent_commits(0, 5)
@@ -942,8 +983,12 @@ mod tests {
             return;
         };
 
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
 
         let commits = backend
             .get_recent_commits(0, 10)
@@ -973,6 +1018,7 @@ mod tests {
                         RevisionDiffTarget::CommitList,
                     ),
                     &SyntaxHighlighter::default(),
+                    true,
                 )
                 .expect("Failed to get commit range diff");
 
@@ -1023,11 +1069,15 @@ mod tests {
             return;
         };
 
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
 
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("Failed to get diff");
 
         // jj should detect the rename
@@ -1074,11 +1124,15 @@ mod tests {
             return;
         };
 
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
 
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("Failed to get diff");
 
         assert_eq!(files.len(), 1, "Expected one file");
@@ -1109,11 +1163,15 @@ mod tests {
         // Delete the binary file
         fs::remove_file(root.join("image.png")).expect("Failed to delete file");
 
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
 
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("Failed to get diff");
 
         assert_eq!(files.len(), 1, "Expected one file");
@@ -1203,10 +1261,14 @@ mod tests {
             return;
         };
 
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("Failed to get diff");
         assert_eq!(files.len(), 1);
 
@@ -1288,13 +1350,17 @@ mod tests {
             return;
         };
 
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
 
         // The batched `jj file show` behind container highlighting must not
         // choke on the parentheses in the path.
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("diff should succeed for a path with fileset meta characters");
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].new_path.as_deref(), Some(rel.as_path()));
@@ -1318,8 +1384,12 @@ mod tests {
             return;
         };
 
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
         let info = backend.info();
 
         assert_eq!(
@@ -1382,8 +1452,12 @@ mod tests {
             return;
         };
 
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
         let info = backend.info();
 
         assert_eq!(
@@ -1431,8 +1505,12 @@ mod tests {
             return;
         };
 
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create jj backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create jj backend");
         let info = backend.info();
 
         assert!(
@@ -1462,8 +1540,12 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
 
-        let backend = JjBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create backend");
+        let backend = JjBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create backend");
 
         let commits = backend
             .get_recent_commits(0, 10)

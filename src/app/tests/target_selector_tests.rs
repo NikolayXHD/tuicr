@@ -34,7 +34,11 @@ impl VcsBackend for DummyVcs {
         &self.info
     }
 
-    fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_working_tree_diff(
+        &self,
+        _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         Err(TuicrError::NoChanges)
     }
 
@@ -1273,6 +1277,8 @@ fn should_reindex_recovered_pr_session() {
         crate::forge::traits::PullRequestInfo::from_details(details_b.clone()),
         None,
         highlighter,
+        true,
+        crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
     )
     .unwrap();
     let mut persisted_b = opened_b.session.clone();
@@ -1332,6 +1338,8 @@ fn should_error_on_corrupt_exact_session_file_when_reopening_pr() {
         crate::forge::traits::PullRequestInfo::from_details(details.clone()),
         None,
         highlighter,
+        true,
+        crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
     )
     .unwrap();
     write_corrupt_session_file(&opened.session);
@@ -1385,6 +1393,8 @@ fn should_keep_old_head_session_when_new_head_session_file_is_corrupt() {
         crate::forge::traits::PullRequestInfo::from_details(details_b.clone()),
         None,
         highlighter,
+        true,
+        crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
     )
     .unwrap();
     write_corrupt_session_file(&opened_b.session);
@@ -1467,6 +1477,8 @@ fn should_ignore_exact_session_file_when_pr_session_key_does_not_match() {
         crate::forge::traits::PullRequestInfo::from_details(details.clone()),
         None,
         highlighter,
+        true,
+        crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
     )
     .unwrap();
     let stable_path = PathBuf::from("src/stable.rs");
@@ -1783,6 +1795,8 @@ fn should_build_new_head_session_by_carrying_only_unchanged_reviewed_state() {
         pr_info_b,
         None,
         highlighter,
+        true,
+        crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
     )
     .unwrap();
     let next =
@@ -1840,6 +1854,8 @@ fn should_carry_unchanged_hunk_marks_inside_changed_file_when_pr_head_advances()
         pr_info_b,
         None,
         highlighter,
+        true,
+        crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
     )
     .unwrap();
     let new_first_key = opened.diff_files[0].hunk_review_key(0).unwrap();

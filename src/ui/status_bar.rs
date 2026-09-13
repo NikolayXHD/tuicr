@@ -660,6 +660,7 @@ mod header_snapshot_tests {
         fn get_working_tree_diff(
             &self,
             _highlighter: &SyntaxHighlighter,
+            _word_diff: bool,
         ) -> TuicrResult<Vec<DiffFile>> {
             Err(TuicrError::NoChanges)
         }

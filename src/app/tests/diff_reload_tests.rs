@@ -81,7 +81,11 @@ impl VcsBackend for ScriptedVcs {
         &self.info
     }
 
-    fn get_working_tree_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_working_tree_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         self.working_tree_diff_calls.fetch_add(1, Ordering::SeqCst);
         self.grammar_counts
             .lock()
@@ -97,6 +101,7 @@ impl VcsBackend for ScriptedVcs {
         &self,
         revision_range: &ResolvedRevisionRange<'_>,
         _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         self.commit_range_diff_ids
             .lock()
@@ -215,6 +220,7 @@ fn make_hunk(new_start: u32, content: &str) -> DiffHunk {
             old_lineno: Some(new_start),
             new_lineno: Some(new_start),
             highlighted_spans: None,
+            word_diff_ranges: None,
         }],
         old_start: new_start,
         old_count: 1,

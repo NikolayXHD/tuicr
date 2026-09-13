@@ -17,9 +17,15 @@ use crate::model::{DiffFile, DiffHunk, DiffLine, FilePatch, LineOrigin};
 use crate::syntax::{SyntaxHighlighter, needs_full_file_highlight};
 
 /// Convert backend-structured file patches into renderable diff files.
+///
+/// `word_diff` enables word-level highlight ranges; the cheap probe fetches of
+/// the diff watcher pass `false` because they only compare fingerprints.
+/// `region_min_ratio` is `similar`'s own knob, from the config.
 pub fn parse_file_patches(
     patches: Vec<FilePatch>,
     highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    region_min_ratio: f32,
 ) -> Result<Vec<DiffFile>> {
     if patches.is_empty() {
         return Err(TuicrError::NoChanges);
@@ -27,18 +33,29 @@ pub fn parse_file_patches(
 
     patches
         .into_iter()
-        .map(|patch| materialize_file_patch(patch, highlighter))
+        .map(|patch| materialize_file_patch(patch, highlighter, word_diff, region_min_ratio))
         .collect()
 }
 
-fn materialize_file_patch(patch: FilePatch, highlighter: &SyntaxHighlighter) -> Result<DiffFile> {
+fn materialize_file_patch(
+    patch: FilePatch,
+    highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    region_min_ratio: f32,
+) -> Result<DiffFile> {
     let file_path = patch.display_path().ok_or_else(|| {
         TuicrError::VcsCommand("structured diff entry has neither an old nor a new path".into())
     })?;
     let hunks = if patch.is_binary || patch.is_too_large {
         Vec::new()
     } else {
-        parse_hunks(&patch.patch, file_path, highlighter)?
+        parse_hunks(
+            &patch.patch,
+            file_path,
+            highlighter,
+            word_diff,
+            region_min_ratio,
+        )?
     };
     let content_hash = DiffFile::compute_content_hash(&hunks);
 
@@ -58,6 +75,8 @@ fn parse_hunks(
     patch: &str,
     file_path: &Path,
     highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    region_min_ratio: f32,
 ) -> Result<Vec<DiffHunk>> {
     let mut hunks = Vec::new();
     let mut lines = patch.lines().peekable();
@@ -65,7 +84,14 @@ fn parse_hunks(
 
     while let Some(line) = lines.next() {
         if line.starts_with("@@ ") {
-            hunks.push(parse_hunk(line, &mut lines, file_path, highlighter)?);
+            hunks.push(parse_hunk(
+                line,
+                &mut lines,
+                file_path,
+                highlighter,
+                word_diff,
+                region_min_ratio,
+            )?);
             parsed_hunk = true;
         } else if line.starts_with("@@") {
             return Err(invalid_patch(
@@ -91,6 +117,8 @@ fn parse_hunk<'a, I>(
     lines: &mut std::iter::Peekable<I>,
     file_path: &Path,
     highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    region_min_ratio: f32,
 ) -> Result<DiffHunk>
 where
     I: Iterator<Item = &'a str>,
@@ -195,10 +223,19 @@ where
         (None, None)
     };
 
+    // Word-level ranges are byte offsets into the tabified content above, so
+    // they are computed from the same text the renderer paints.
+    let word_diff_ranges = if word_diff {
+        super::word_diff::word_diff_ranges_for_hunk(&line_contents, &line_origins, region_min_ratio)
+    } else {
+        vec![None; line_contents.len()]
+    };
+
     let lines = line_contents
         .into_iter()
         .enumerate()
-        .map(|(index, content)| {
+        .zip(word_diff_ranges)
+        .map(|((index, content), word_diff_ranges)| {
             let origin = line_origins[index];
             let (old_lineno, new_lineno) = line_numbers[index];
             let highlighted_spans = highlighter.highlighted_line_for_diff_with_background(
@@ -214,6 +251,7 @@ where
                 old_lineno,
                 new_lineno,
                 highlighted_spans,
+                word_diff_ranges,
             }
         })
         .collect();
@@ -314,13 +352,20 @@ mod tests {
                 patch,
             )],
             &SyntaxHighlighter::default(),
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
     }
 
     #[test]
     fn returns_no_changes_for_empty_patch_set() {
         assert!(matches!(
-            parse_file_patches(Vec::new(), &SyntaxHighlighter::default()),
+            parse_file_patches(
+                Vec::new(),
+                &SyntaxHighlighter::default(),
+                true,
+                crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO
+            ),
             Err(TuicrError::NoChanges)
         ));
     }
@@ -343,6 +388,8 @@ mod tests {
                 patch,
             )],
             &SyntaxHighlighter::default(),
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .unwrap();
 
@@ -362,6 +409,47 @@ mod tests {
         assert_eq!(lines[0].old_lineno, Some(1));
         assert_eq!(lines[3].old_lineno, Some(4));
         assert_eq!(lines[4].old_lineno, Some(5));
+    }
+
+    #[test]
+    fn attaches_word_diff_ranges_when_the_flag_is_on() {
+        let files = parse("@@ -1 +1 @@\n-let x = foo;\n+let x = bar;\n").unwrap();
+        let lines = &files[0].hunks[0].lines;
+
+        let deletion = lines[0]
+            .word_diff_ranges
+            .as_deref()
+            .expect("deletion ranges");
+        let addition = lines[1]
+            .word_diff_ranges
+            .as_deref()
+            .expect("addition ranges");
+        assert_eq!(&lines[0].content[deletion[0].0..deletion[0].1], "foo");
+        assert_eq!(&lines[1].content[addition[0].0..addition[0].1], "bar");
+    }
+
+    #[test]
+    fn leaves_word_diff_ranges_off_when_the_flag_is_off() {
+        let files = parse_file_patches(
+            vec![FilePatch::new(
+                Some(PathBuf::from("file.txt")),
+                Some(PathBuf::from("file.txt")),
+                FileStatus::Modified,
+                "@@ -1 +1 @@\n-let x = foo;\n+let x = bar;\n",
+            )],
+            &SyntaxHighlighter::default(),
+            false,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .unwrap();
+
+        assert!(
+            files[0].hunks[0]
+                .lines
+                .iter()
+                .all(|line| line.word_diff_ranges.is_none()),
+            "the cheap probe parse must not pay for word-level ranges"
+        );
     }
 
     #[test]
@@ -442,7 +530,13 @@ mod tests {
         );
         large.is_too_large = true;
 
-        let files = parse_file_patches(vec![binary, large], &SyntaxHighlighter::default()).unwrap();
+        let files = parse_file_patches(
+            vec![binary, large],
+            &SyntaxHighlighter::default(),
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .unwrap();
         assert!(files[0].is_binary);
         assert!(files[0].hunks.is_empty());
         assert!(files[1].is_too_large);

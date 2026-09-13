@@ -16,6 +16,7 @@ pub struct Libgit2Backend {
     repo: Repository,
     info: VcsInfo,
     whitespace_mode: DiffWhitespaceMode,
+    word_diff_min_ratio: f32,
 }
 
 /// Declare libgit2 extensions tuicr understands so discovery doesn't refuse
@@ -38,7 +39,11 @@ fn register_supported_extensions() {
 }
 
 impl Libgit2Backend {
-    pub(super) fn discover_from(cwd: &Path, whitespace_mode: DiffWhitespaceMode) -> Result<Self> {
+    pub(super) fn discover_from(
+        cwd: &Path,
+        whitespace_mode: DiffWhitespaceMode,
+        word_diff_min_ratio: f32,
+    ) -> Result<Self> {
         register_supported_extensions();
         let repo = Repository::discover(cwd).map_err(|_| TuicrError::NotARepository)?;
 
@@ -86,6 +91,7 @@ impl Libgit2Backend {
             repo,
             info,
             whitespace_mode,
+            word_diff_min_ratio,
         })
     }
 }
@@ -99,16 +105,46 @@ impl VcsBackend for Libgit2Backend {
         false
     }
 
-    fn get_working_tree_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
-        diff::get_working_tree_diff(&self.repo, self.whitespace_mode, highlighter)
+    fn get_working_tree_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
+        diff::get_working_tree_diff(
+            &self.repo,
+            self.whitespace_mode,
+            highlighter,
+            word_diff,
+            self.word_diff_min_ratio,
+        )
     }
 
-    fn get_staged_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
-        diff::get_staged_diff(&self.repo, self.whitespace_mode, highlighter)
+    fn get_staged_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
+        diff::get_staged_diff(
+            &self.repo,
+            self.whitespace_mode,
+            highlighter,
+            word_diff,
+            self.word_diff_min_ratio,
+        )
     }
 
-    fn get_unstaged_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
-        diff::get_unstaged_diff(&self.repo, self.whitespace_mode, highlighter)
+    fn get_unstaged_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
+        diff::get_unstaged_diff(
+            &self.repo,
+            self.whitespace_mode,
+            highlighter,
+            word_diff,
+            self.word_diff_min_ratio,
+        )
     }
 
     fn list_changed_paths(&self, kind: ChangeKind) -> Result<Vec<PathBuf>> {
@@ -166,12 +202,15 @@ impl VcsBackend for Libgit2Backend {
         &self,
         revision_range: &ResolvedRevisionRange<'_>,
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         diff::get_commit_range_diff(
             &self.repo,
             revision_range,
             self.whitespace_mode,
             highlighter,
+            word_diff,
+            self.word_diff_min_ratio,
         )
     }
 
@@ -195,12 +234,15 @@ impl VcsBackend for Libgit2Backend {
         &self,
         commit_ids: &[String],
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         diff::get_working_tree_with_commits_diff(
             &self.repo,
             commit_ids,
             self.whitespace_mode,
             highlighter,
+            word_diff,
+            self.word_diff_min_ratio,
         )
     }
 
@@ -285,8 +327,12 @@ mod tests {
         );
 
         // when
-        let backend = Libgit2Backend::discover_from(&worktree, DiffWhitespaceMode::Normal)
-            .expect("worktree with relativeworktrees extension should open");
+        let backend = Libgit2Backend::discover_from(
+            &worktree,
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("worktree with relativeworktrees extension should open");
 
         // then
         assert_eq!(backend.info().vcs_type, VcsType::Git);

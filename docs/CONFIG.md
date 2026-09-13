@@ -41,6 +41,8 @@ comment_vim = false
 q_quits = false
 comment_tab_width = 4
 wrap = false
+word_diff = true
+word_diff_min_ratio = 0.5
 relative_line_numbers = false
 cursor_line = true
 search_highlight = true
@@ -100,6 +102,8 @@ session_header = true
 | `q_quits`                  | `false`      | Restore bare `q` as a quit key in review modes. `:q`, `ZZ`, and `ZQ` work regardless of this setting.                                                     |
 | `comment_tab_width`        | `4`          | Spaces inserted by Tab while typing in the vim comment box (Insert mode).                                                                                  |
 | `wrap`                     | `false`      | Line wrap in the diff view. Toggle with `:set wrap!`.                                                                                                      |
+| `word_diff`                | `true`       | Highlight the changed words inside a paired `-`/`+` line with the row's other background tone. Toggle with `:set word-diff!`.                             |
+| `word_diff_min_ratio`      | `0.5`        | How similar a replaced region must be before its words are compared, `similar`'s own threshold. Lower it (`0.4` covers rewrapped prose) to highlight more. |
 | `relative_line_numbers`    | `false`      | Show gutter numbers as rendered-row distances from the cursor. Toggle with `:set relativenumber!`.                                                         |
 | `cursor_line`              | `true`       | Highlight the current cursor line and visual selection.                                                                                                    |
 | `search_highlight`         | `true`       | Highlight `/` search matches in the diff view. Clear at runtime with `Esc`; `n` / `N` re-enable.                                                           |

@@ -67,6 +67,8 @@ impl App {
                 old_lineno: None,
                 new_lineno: Some(i as u32 + 1),
                 highlighted_spans: None,
+                // A commit message is prose: no deletions to pair against.
+                word_diff_ranges: None,
             })
             .collect();
         let line_count = diff_lines.len() as u32;
@@ -151,10 +153,11 @@ impl App {
         repo_root: &Path,
         highlighter: &SyntaxHighlighter,
         path_filter: Option<&str>,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         let diff_files = crate::profile::time_with(
             "diff.load_working_tree",
-            || vcs.get_working_tree_diff(highlighter),
+            || vcs.get_working_tree_diff(highlighter, word_diff),
             profile_diff_result,
         )?;
         let diff_files = Self::filter_ignored_diff_files(repo_root, diff_files);
@@ -171,10 +174,11 @@ impl App {
         repo_root: &Path,
         highlighter: &SyntaxHighlighter,
         path_filter: Option<&str>,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         let diff_files = crate::profile::time_with(
             "diff.load_staged",
-            || vcs.get_staged_diff(highlighter),
+            || vcs.get_staged_diff(highlighter, word_diff),
             profile_diff_result,
         )?;
         let diff_files = Self::filter_ignored_diff_files(repo_root, diff_files);
@@ -191,16 +195,17 @@ impl App {
         repo_root: &Path,
         highlighter: &SyntaxHighlighter,
         path_filter: Option<&str>,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         let diff_files = match crate::profile::time_with(
             "diff.load_unstaged",
-            || vcs.get_unstaged_diff(highlighter),
+            || vcs.get_unstaged_diff(highlighter, word_diff),
             profile_diff_result,
         ) {
             Ok(diff_files) => diff_files,
             Err(TuicrError::UnsupportedOperation(_)) => crate::profile::time_with(
                 "diff.load_unstaged_fallback_working_tree",
-                || vcs.get_working_tree_diff(highlighter),
+                || vcs.get_working_tree_diff(highlighter, word_diff),
                 profile_diff_result,
             )?,
             Err(e) => return Err(e),
@@ -220,10 +225,11 @@ impl App {
         revision_range: &ResolvedRevisionRange<'_>,
         highlighter: &SyntaxHighlighter,
         path_filter: Option<&str>,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         let diff_files = crate::profile::time_with(
             "diff.load_commit_range",
-            || vcs.get_commit_range_diff(revision_range, highlighter),
+            || vcs.get_commit_range_diff(revision_range, highlighter, word_diff),
             profile_diff_result,
         )?;
         let diff_files = Self::filter_ignored_diff_files(repo_root, diff_files);
@@ -241,10 +247,11 @@ impl App {
         commit_ids: &[String],
         highlighter: &SyntaxHighlighter,
         path_filter: Option<&str>,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         let diff_files = crate::profile::time_with(
             "diff.load_working_tree_with_commits",
-            || vcs.get_working_tree_with_commits_diff(commit_ids, highlighter),
+            || vcs.get_working_tree_with_commits_diff(commit_ids, highlighter, word_diff),
             profile_diff_result,
         )?;
         let diff_files = Self::filter_ignored_diff_files(repo_root, diff_files);
@@ -362,14 +369,19 @@ impl App {
                 // Backend can't list paths cheaply — parse the diff to see if
                 // anything survives. This still happens for jj/hg today.
                 let diff_result = match kind {
-                    ChangeKind::Staged => {
-                        Self::get_staged_diff_with_ignore(vcs, repo_root, highlighter, path_filter)
-                    }
+                    ChangeKind::Staged => Self::get_staged_diff_with_ignore(
+                        vcs,
+                        repo_root,
+                        highlighter,
+                        path_filter,
+                        false,
+                    ),
                     ChangeKind::Unstaged => Self::get_unstaged_diff_with_ignore(
                         vcs,
                         repo_root,
                         highlighter,
                         path_filter,
+                        false,
                     ),
                 };
                 match diff_result {
@@ -415,6 +427,7 @@ impl App {
             &self.vcs_info.root_path,
             highlighter,
             self.path_filter.as_deref(),
+            self.word_diff,
         ) {
             Ok(diff_files) => diff_files,
             Err(TuicrError::NoChanges) => {
@@ -456,6 +469,7 @@ impl App {
             &self.vcs_info.root_path,
             highlighter,
             self.path_filter.as_deref(),
+            self.word_diff,
         ) {
             Ok(diff_files) => diff_files,
             Err(TuicrError::NoChanges) => {
@@ -491,6 +505,7 @@ impl App {
             &self.vcs_info.root_path,
             highlighter,
             self.path_filter.as_deref(),
+            self.word_diff,
         ) {
             Ok(diff_files) => diff_files,
             Err(TuicrError::NoChanges) => {
@@ -526,6 +541,7 @@ impl App {
             &self.vcs_info.root_path,
             highlighter,
             self.path_filter.as_deref(),
+            self.word_diff,
         ) {
             Ok(diff_files) => diff_files,
             Err(TuicrError::NoChanges) => {
@@ -579,6 +595,7 @@ impl App {
             &fetch_source,
             highlighter,
             self.path_filter.as_deref(),
+            self.word_diff,
         )
     }
 
@@ -708,6 +725,7 @@ impl App {
         diff_source: &DiffSource,
         highlighter: &SyntaxHighlighter,
         path_filter: Option<&str>,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         match diff_source {
             DiffSource::CommitRange(commit_ids) => Self::get_commit_range_diff_with_ignore(
@@ -716,6 +734,7 @@ impl App {
                 &ResolvedRevisionRange::from_commit_ids(commit_ids, RevisionDiffTarget::CommitList),
                 highlighter,
                 path_filter,
+                word_diff,
             ),
             DiffSource::StagedUnstagedAndCommits(commit_ids) => {
                 Self::get_working_tree_with_commits_diff_with_ignore(
@@ -724,16 +743,31 @@ impl App {
                     commit_ids,
                     highlighter,
                     path_filter,
+                    word_diff,
                 )
             }
-            DiffSource::Staged => {
-                Self::get_staged_diff_with_ignore(vcs, root_path, highlighter, path_filter)
-            }
-            DiffSource::Unstaged => {
-                Self::get_unstaged_diff_with_ignore(vcs, root_path, highlighter, path_filter)
-            }
+            DiffSource::Staged => Self::get_staged_diff_with_ignore(
+                vcs,
+                root_path,
+                highlighter,
+                path_filter,
+                word_diff,
+            ),
+            DiffSource::Unstaged => Self::get_unstaged_diff_with_ignore(
+                vcs,
+                root_path,
+                highlighter,
+                path_filter,
+                word_diff,
+            ),
             DiffSource::StagedAndUnstaged | DiffSource::WorkingTree => {
-                Self::get_working_tree_diff_with_ignore(vcs, root_path, highlighter, path_filter)
+                Self::get_working_tree_diff_with_ignore(
+                    vcs,
+                    root_path,
+                    highlighter,
+                    path_filter,
+                    word_diff,
+                )
             }
             DiffSource::PullRequest(_) => Err(TuicrError::UnsupportedOperation(
                 "Use :reload from the command line in PR mode".to_string(),
@@ -874,6 +908,7 @@ impl App {
             self.theme.syntax_highlighter(),
             self.path_filter.as_deref(),
             diff_files_fingerprint(&self.diff_files),
+            self.word_diff,
         )
     }
 
@@ -897,13 +932,17 @@ impl App {
         highlighter: &SyntaxHighlighter,
         path_filter: Option<&str>,
         current: u64,
+        word_diff: bool,
     ) -> Result<Option<Vec<DiffFile>>> {
+        // The probe only feeds the fingerprint comparison, so it skips the
+        // word-level pass along with syntax highlighting.
         let probe = Self::fetch_diff_files_for_source(
             vcs,
             root_path,
             fetch_source,
             probe_highlighter(),
             path_filter,
+            false,
         )?;
         if diff_files_fingerprint(&probe) == current {
             return Ok(None);
@@ -919,6 +958,7 @@ impl App {
             fetch_source,
             highlighter,
             path_filter,
+            word_diff,
         )?;
         if diff_files_fingerprint(&fetched) == current {
             return Ok(None);
@@ -938,6 +978,7 @@ impl App {
             &selected_ids,
             highlighter,
             self.path_filter.as_deref(),
+            self.word_diff,
         ) {
             Ok(diff_files) => diff_files,
             Err(TuicrError::NoChanges) => {
@@ -1090,6 +1131,7 @@ impl App {
         let review_commits = self.review_commits.clone();
         let path_filter = self.path_filter.clone();
         let vcs_open_options = self.vcs_open_options;
+        let word_diff = self.word_diff;
         let highlighter = self.theme.syntax_highlighter_arc();
 
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1097,7 +1139,7 @@ impl App {
             request: request.clone(),
             rx,
         });
-        let reporter = DiffWatchReporter::new(tx, request.clone());
+        let reporter = DiffWatchReporter::new(tx, request.clone(), word_diff);
 
         std::thread::spawn(move || {
             let outcome = Self::diff_watch_fetch(
@@ -1107,6 +1149,7 @@ impl App {
                 path_filter.as_deref(),
                 &highlighter,
                 current,
+                word_diff,
             );
             match outcome {
                 Ok(fetched) => reporter.answer(
@@ -1130,10 +1173,12 @@ impl App {
         path_filter: Option<&str>,
         highlighter: &SyntaxHighlighter,
         current: u64,
+        word_diff: bool,
     ) -> Result<DiffWatchFetched> {
         let vcs = detect_vcs(
             vcs_open_options.git_backend_preference,
             vcs_open_options.diff_whitespace_mode,
+            vcs_open_options.word_diff_min_ratio,
         )?;
         let root_path = &vcs.info().root_path;
         let fetch_source = Self::narrowed_fetch_source(
@@ -1148,6 +1193,7 @@ impl App {
             highlighter,
             path_filter,
             current,
+            word_diff,
         )?;
         // Runs on the worker, alongside the diff fetch, so the event loop never
         // pays for it.
@@ -1208,6 +1254,7 @@ impl App {
             result,
             commits,
             change_status,
+            word_diff: parsed_word_diff,
         } = event;
         if diff_watch_result_is_stale(
             &request,
@@ -1229,7 +1276,7 @@ impl App {
             }
             Ok(Some(diff_files)) => {
                 self.last_diff_watch_error = None;
-                self.apply_watched_diff(diff_files)
+                self.apply_watched_diff(diff_files, parsed_word_diff)
             }
             Err(err) => {
                 let text = format!("Diff watch failed: {err}");
@@ -1253,11 +1300,24 @@ impl App {
     /// this compares against what is on screen now. Applying anyway would clear
     /// expanded gaps and print a second "Reloaded" message with nothing new to
     /// show.
-    fn apply_watched_diff(&mut self, diff_files: Vec<DiffFile>) -> bool {
+    ///
+    /// `parsed_word_diff` is the flag the worker parsed with. The user can
+    /// toggle `word_diff` while the worker runs, so when the flag has moved in
+    /// the meantime the landed ranges were computed for the wrong flag and are
+    /// recomputed for the current one. A result discarded as identical needs
+    /// no refresh: what is on screen was already refreshed by the toggle itself.
+    fn apply_watched_diff(&mut self, diff_files: Vec<DiffFile>, parsed_word_diff: bool) -> bool {
         if diff_files_fingerprint(&diff_files) == diff_files_fingerprint(&self.diff_files) {
             return false;
         }
         let (count, invalidated) = self.apply_diff_files(diff_files);
+        if parsed_word_diff != self.word_diff {
+            Self::apply_word_diff_ranges(
+                &mut self.diff_files,
+                self.word_diff,
+                self.word_diff_min_ratio,
+            );
+        }
         match invalidated {
             0 => self.set_message(format!("Reloaded {count} files")),
             changed => self.set_message(format!(
@@ -1442,6 +1502,66 @@ impl App {
             _ => true,
         }
     }
+
+    /// Turns word-level highlighting on or off and reports it.
+    pub fn set_word_diff(&mut self, enabled: bool) {
+        self.word_diff = enabled;
+        self.refresh_word_diff_ranges();
+        let status = if enabled { "on" } else { "off" };
+        self.set_message(format!("Word-level diff: {status}"));
+    }
+
+    pub fn toggle_word_diff(&mut self) {
+        self.set_word_diff(!self.word_diff);
+    }
+
+    /// Recomputes or drops the word-level ranges of everything already loaded.
+    ///
+    /// The flag changes what the loaded diff should look like, and the ranges
+    /// live on the parsed lines, so a toggle has to refresh them instead of
+    /// re-reading the VCS diff. The two cached clones — `range_diff_files` and
+    /// `commit_diff_cache` — hold the same `DiffFile`s a later commit-range
+    /// switch restores, so they are refreshed with the rest; leaving them
+    /// stale would make the highlighting come back on the next switch.
+    fn refresh_word_diff_ranges(&mut self) {
+        let word_diff = self.word_diff;
+        let region_min_ratio = self.word_diff_min_ratio;
+        Self::apply_word_diff_ranges(&mut self.diff_files, word_diff, region_min_ratio);
+        if let Some(files) = self.range_diff_files.as_mut() {
+            Self::apply_word_diff_ranges(files, word_diff, region_min_ratio);
+        }
+        for files in self.commit_diff_cache.values_mut() {
+            Self::apply_word_diff_ranges(files, word_diff, region_min_ratio);
+        }
+    }
+
+    /// Recomputes (`true`) or clears (`false`) one set of files' ranges.
+    ///
+    /// Ranges are byte offsets into `DiffLine::content`, which the parsers
+    /// already tabified, so recomputing from the loaded lines is the same
+    /// computation the parse path ran.
+    fn apply_word_diff_ranges(files: &mut [DiffFile], word_diff: bool, region_min_ratio: f32) {
+        for file in files.iter_mut() {
+            for hunk in file.hunks.iter_mut() {
+                let ranges = if word_diff {
+                    let contents: Vec<String> =
+                        hunk.lines.iter().map(|line| line.content.clone()).collect();
+                    let origins: Vec<LineOrigin> =
+                        hunk.lines.iter().map(|line| line.origin).collect();
+                    crate::vcs::word_diff::word_diff_ranges_for_hunk(
+                        &contents,
+                        &origins,
+                        region_min_ratio,
+                    )
+                } else {
+                    vec![None; hunk.lines.len()]
+                };
+                for (line, ranges) in hunk.lines.iter_mut().zip(ranges) {
+                    line.word_diff_ranges = ranges;
+                }
+            }
+        }
+    }
 }
 
 /// The worker's end of the diff-watch channel, which can only be dropped
@@ -1460,16 +1580,19 @@ impl App {
 pub(in crate::app) struct DiffWatchReporter {
     tx: std::sync::mpsc::Sender<DiffWatchReloadEvent>,
     request: Option<DiffWatchReloadRequest>,
+    word_diff: bool,
 }
 
 impl DiffWatchReporter {
     pub(in crate::app) fn new(
         tx: std::sync::mpsc::Sender<DiffWatchReloadEvent>,
         request: DiffWatchReloadRequest,
+        word_diff: bool,
     ) -> Self {
         Self {
             tx,
             request: Some(request),
+            word_diff,
         }
     }
 
@@ -1499,6 +1622,7 @@ impl DiffWatchReporter {
             result,
             commits,
             change_status,
+            word_diff: self.word_diff,
         });
     }
 }

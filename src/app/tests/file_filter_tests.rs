@@ -12,6 +12,7 @@ impl VcsBackend for StubVcs {
     fn get_working_tree_diff(
         &self,
         _hl: &crate::syntax::SyntaxHighlighter,
+        _word_diff: bool,
     ) -> crate::error::Result<Vec<DiffFile>> {
         Ok(Vec::new())
     }
@@ -45,6 +46,7 @@ fn hunk() -> DiffHunk {
                 old_lineno: Some(1),
                 new_lineno: Some(1),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             },
             DiffLine {
                 origin: LineOrigin::Addition,
@@ -52,6 +54,7 @@ fn hunk() -> DiffHunk {
                 old_lineno: None,
                 new_lineno: Some(2),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             },
         ],
         old_start: 1,

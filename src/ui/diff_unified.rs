@@ -635,13 +635,33 @@ pub(super) fn render_unified_diff(frame: &mut Frame, app: &mut App, area: Rect) 
                         ];
                         let content_start = line_spans.len();
 
-                        if let Some(ref highlighted) = diff_line.highlighted_spans {
-                            for (span_style, span_text) in highlighted {
-                                line_spans.push(Span::styled(span_text.clone(), *span_style));
-                            }
-                        } else {
-                            line_spans.push(Span::styled(diff_line.content.clone(), style));
+                        // Content spans: syntax highlighting when available, one
+                        // plain span otherwise. Word-level highlights are patched
+                        // over them before the search pass below so both layers
+                        // keep working on the full line text.
+                        let mut content_spans: Vec<(Style, String)> =
+                            match diff_line.highlighted_spans {
+                                Some(ref highlighted) => highlighted.clone(),
+                                None => vec![(style, diff_line.content.clone())],
+                            };
+                        if app.word_diff
+                            && let Some(ranges) = diff_line.word_diff_ranges.as_deref()
+                        {
+                            content_spans = crate::ui::text_utils::apply_word_diff_spans(
+                                &content_spans,
+                                ranges,
+                                styles::word_diff_style(
+                                    &app.theme,
+                                    diff_line.origin,
+                                    diff_line.highlighted_spans.is_some(),
+                                ),
+                            );
                         }
+                        line_spans.extend(
+                            content_spans
+                                .into_iter()
+                                .map(|(span_style, span_text)| Span::styled(span_text, span_style)),
+                        );
 
                         // Mark add/del lines with their effective EOL style so we can paint full
                         // row backgrounds later (including wrapped visual rows).
@@ -1495,6 +1515,7 @@ mod remote_comments_snapshot_tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
+    use ratatui::style::Color;
     use std::path::{Path, PathBuf};
 
     struct SnapshotVcs {
@@ -1508,6 +1529,7 @@ mod remote_comments_snapshot_tests {
         fn get_working_tree_diff(
             &self,
             _highlighter: &SyntaxHighlighter,
+            _word_diff: bool,
         ) -> TuicrResult<Vec<DiffFile>> {
             Err(TuicrError::NoChanges)
         }
@@ -1551,6 +1573,7 @@ mod remote_comments_snapshot_tests {
                 old_lineno: Some(1),
                 new_lineno: Some(1),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             },
             DiffLine {
                 origin: LineOrigin::Addition,
@@ -1558,6 +1581,7 @@ mod remote_comments_snapshot_tests {
                 old_lineno: None,
                 new_lineno: Some(2),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             },
         ];
         let hunk = DiffHunk {
@@ -1738,6 +1762,7 @@ mod remote_comments_snapshot_tests {
                 old_lineno: None,
                 new_lineno: Some(i as u32 + 1),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             })
             .collect();
         let new_count = lines.len() as u32;
@@ -1976,6 +2001,7 @@ mod remote_comments_snapshot_tests {
                 old_lineno: None,
                 new_lineno: Some(1),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             }],
             old_start: 0,
             old_count: 0,
@@ -2038,6 +2064,7 @@ mod remote_comments_snapshot_tests {
                 old_lineno: None,
                 new_lineno: Some(n),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             })
             .collect();
         let hunks = vec![DiffHunk {
@@ -2117,6 +2144,7 @@ mod remote_comments_snapshot_tests {
                 old_lineno: None,
                 new_lineno: Some(i + 1),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             })
             .collect();
         lines.push(DiffLine {
@@ -2125,6 +2153,7 @@ mod remote_comments_snapshot_tests {
             old_lineno: None,
             new_lineno: Some(31),
             highlighted_spans: None,
+            word_diff_ranges: None,
         });
         let hunk = DiffHunk {
             header: "@@ -0,0 +1,31 @@".to_string(),
@@ -2193,6 +2222,7 @@ mod remote_comments_snapshot_tests {
                 old_lineno: None,
                 new_lineno: Some(1),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             }],
             old_start: 0,
             old_count: 0,
@@ -2272,5 +2302,148 @@ mod remote_comments_snapshot_tests {
                 "expected │ at ({bar_x},{y}) between cap ({cap_y}) and box top ({box_top_y}), got {glyph:?}"
             );
         }
+    }
+    /// A file whose hunk lines carry real word-diff ranges.
+    ///
+    /// The ranges come from the production computation rather than hand-written
+    /// offsets, so these tests exercise the shape the parse layer produces.
+    fn word_diff_file(lines: &[(LineOrigin, &str)]) -> DiffFile {
+        let contents: Vec<String> = lines.iter().map(|(_, text)| (*text).to_string()).collect();
+        let origins: Vec<LineOrigin> = lines.iter().map(|(origin, _)| *origin).collect();
+        let ranges = crate::vcs::word_diff::word_diff_ranges_for_hunk(
+            &contents,
+            &origins,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        );
+        let diff_lines: Vec<DiffLine> = lines
+            .iter()
+            .enumerate()
+            .map(|(idx, (origin, text))| DiffLine {
+                origin: *origin,
+                content: (*text).to_string(),
+                old_lineno: (*origin != LineOrigin::Addition).then_some(idx as u32 + 1),
+                new_lineno: (*origin != LineOrigin::Deletion).then_some(idx as u32 + 1),
+                highlighted_spans: None,
+                word_diff_ranges: ranges[idx].clone(),
+            })
+            .collect();
+        let old_count = diff_lines
+            .iter()
+            .filter(|line| line.origin == LineOrigin::Deletion)
+            .count() as u32;
+        let new_count = diff_lines
+            .iter()
+            .filter(|line| line.origin == LineOrigin::Addition)
+            .count() as u32;
+        let hunks = vec![DiffHunk {
+            header: format!("@@ -1,{old_count} +1,{new_count} @@"),
+            lines: diff_lines,
+            old_start: 1,
+            old_count,
+            new_start: 1,
+            new_count,
+        }];
+        let content_hash = DiffFile::compute_content_hash(&hunks);
+        DiffFile {
+            old_path: Some(PathBuf::from("src/lib.rs")),
+            new_path: Some(PathBuf::from("src/lib.rs")),
+            status: FileStatus::Modified,
+            hunks,
+            is_binary: false,
+            is_too_large: false,
+            is_commit_message: false,
+            content_hash,
+        }
+    }
+
+    fn word_diff_pair_file(old: &str, new: &str) -> DiffFile {
+        word_diff_file(&[(LineOrigin::Deletion, old), (LineOrigin::Addition, new)])
+    }
+
+    /// The first row and the columns covering `word` in the rendered buffer.
+    fn word_cells(buffer: &Buffer, word: &str) -> (u16, u16, u16) {
+        for y in 0..buffer.area.height {
+            let row: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect();
+            if let Some(byte_idx) = row.find(word) {
+                let start = row[..byte_idx].chars().count() as u16;
+                let end = start + word.chars().count() as u16;
+                return (start, y, end);
+            }
+        }
+        panic!("`{word}` is not on screen");
+    }
+
+    /// How many cells of the first on-screen `word` carry `emphasis_bg`.
+    fn emphasized_cells(buffer: &Buffer, word: &str, emphasis_bg: Color) -> usize {
+        let (start, y, end) = word_cells(buffer, word);
+        (start..end)
+            .filter(|&x| buffer[(x, y)].bg == emphasis_bg)
+            .count()
+    }
+
+    #[test]
+    fn should_emphasize_only_the_changed_words_in_unified_view() {
+        let mut app = make_revision_app(vec![word_diff_pair_file("let x = foo;", "let x = bar;")]);
+        let del_emphasis = app.theme.syntax_del_bg;
+        let add_emphasis = app.theme.syntax_add_bg;
+
+        let buffer = draw_unified_diff(&mut app);
+
+        assert_eq!(emphasized_cells(&buffer, "foo", del_emphasis), 3);
+        assert_eq!(emphasized_cells(&buffer, "bar", add_emphasis), 3);
+        assert_eq!(
+            emphasized_cells(&buffer, "let x =", del_emphasis),
+            0,
+            "the unchanged prefix must keep its normal styling"
+        );
+    }
+
+    #[test]
+    fn should_emphasize_the_extra_line_of_an_uneven_replace_region() {
+        let mut app = make_revision_app(vec![word_diff_file(&[
+            (LineOrigin::Deletion, "removed 1"),
+            (LineOrigin::Deletion, "removed 2"),
+            (LineOrigin::Addition, "added 1"),
+            (LineOrigin::Addition, "added 2"),
+            (LineOrigin::Addition, "added 3"),
+        ])]);
+        let del_emphasis = app.theme.syntax_del_bg;
+        let add_emphasis = app.theme.syntax_add_bg;
+
+        let buffer = draw_unified_diff(&mut app);
+
+        assert_eq!(emphasized_cells(&buffer, "removed", del_emphasis), 7);
+        // The library pairs what it can and leaves the extra line fully
+        // emphasized, which reaches the screen as a whole line of emphasis.
+        assert_eq!(emphasized_cells(&buffer, "added 3", add_emphasis), 7);
+    }
+
+    #[test]
+    fn should_not_emphasize_lines_without_ranges() {
+        let mut app = make_revision_app(vec![word_diff_pair_file("let x = foo;", "let x = bar;")]);
+        app.diff_files[0].hunks[0].lines[0].word_diff_ranges = None;
+        app.diff_files[0].hunks[0].lines[1].word_diff_ranges = None;
+        let del_emphasis = app.theme.syntax_del_bg;
+        let add_emphasis = app.theme.syntax_add_bg;
+
+        let buffer = draw_unified_diff(&mut app);
+
+        assert_eq!(emphasized_cells(&buffer, "foo", del_emphasis), 0);
+        assert_eq!(emphasized_cells(&buffer, "bar", add_emphasis), 0);
+    }
+
+    #[test]
+    fn should_not_emphasize_anything_when_word_diff_is_off() {
+        let mut app = make_revision_app(vec![word_diff_pair_file("let x = foo;", "let x = bar;")]);
+        app.word_diff = false;
+        let del_emphasis = app.theme.syntax_del_bg;
+        let add_emphasis = app.theme.syntax_add_bg;
+
+        let buffer = draw_unified_diff(&mut app);
+
+        assert_eq!(emphasized_cells(&buffer, "foo", del_emphasis), 0);
+        assert_eq!(emphasized_cells(&buffer, "bar", add_emphasis), 0);
     }
 }

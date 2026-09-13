@@ -13,7 +13,8 @@
 
 ## What it does
 
-- GitHub-style continuous diff in the terminal. Scroll through every changed file in one stream.
+- GitHub-style continuous diff in the terminal. Scroll through every changed file in one stream,
+  with changed words highlighted inside paired lines.
 - PR-style comments at the line, range, file, and review level. 
 - Review tracking at file or hunk granularity, persisted across sessions.
 - Three export targets: push a real review to GitHub, GitLab, Gitea, Bitbucket, Azure DevOps, or Gerrit, copy
@@ -270,6 +271,8 @@ leader = ";"                  # configurable prefix for leader shortcuts
 editor = "nvim"               # editor for `e` / `:edit`; overrides $EDITOR
 comment_vim = false           # vim modal editing in the review comment box
 relative_line_numbers = false # show rendered-row distances in the diff gutter
+word_diff = true              # highlight changed words inside paired -/+ lines
+word_diff_min_ratio = 0.5     # lower it to also highlight rewrapped prose
 
 [[comment_types]]
 id = "issue"

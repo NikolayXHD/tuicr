@@ -17,11 +17,19 @@ impl VcsBackend for StatusProbeMock {
         &self.info
     }
 
-    fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_working_tree_diff(
+        &self,
+        _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         Err(TuicrError::NoChanges)
     }
 
-    fn get_staged_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_staged_diff(
+        &self,
+        _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         if self.staged_files.is_empty() {
             Err(TuicrError::NoChanges)
         } else {
@@ -29,7 +37,11 @@ impl VcsBackend for StatusProbeMock {
         }
     }
 
-    fn get_unstaged_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_unstaged_diff(
+        &self,
+        _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         if self.unstaged_files.is_empty() {
             Err(TuicrError::NoChanges)
         } else {
@@ -173,17 +185,29 @@ fn list_changed_paths_used_to_verify_ignore_rules() {
         fn info(&self) -> &VcsInfo {
             self.inner.info()
         }
-        fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+        fn get_working_tree_diff(
+            &self,
+            _highlighter: &SyntaxHighlighter,
+            _word_diff: bool,
+        ) -> Result<Vec<DiffFile>> {
             Err(TuicrError::UnsupportedOperation(
                 "should not be called".into(),
             ))
         }
-        fn get_staged_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+        fn get_staged_diff(
+            &self,
+            _highlighter: &SyntaxHighlighter,
+            _word_diff: bool,
+        ) -> Result<Vec<DiffFile>> {
             Err(TuicrError::UnsupportedOperation(
                 "should not be called".into(),
             ))
         }
-        fn get_unstaged_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+        fn get_unstaged_diff(
+            &self,
+            _highlighter: &SyntaxHighlighter,
+            _word_diff: bool,
+        ) -> Result<Vec<DiffFile>> {
             Err(TuicrError::UnsupportedOperation(
                 "should not be called".into(),
             ))

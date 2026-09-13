@@ -1,5 +1,6 @@
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::model::LineOrigin;
 use crate::theme::Theme;
 
 pub fn selected_style(theme: &Theme) -> Style {
@@ -167,6 +168,27 @@ pub fn search_match_style(theme: &Theme) -> Style {
     Style::default().bg(theme.search_match_bg)
 }
 
+/// Word-level diff highlight: changed tokens take the row's *other* background.
+///
+/// A diff line paints one of two backgrounds — `diff_*_bg` for a plain line and
+/// `syntax_*_bg` for a line whose content carries syntax spans — and the marker
+/// cell after the line number shows the other one. Emphasizing a token in that
+/// same tone keeps the rest of the line readable underneath it: `Style::patch`
+/// leaves the syntax foreground alone.
+pub fn word_diff_style(theme: &Theme, origin: LineOrigin, syntax_highlighted: bool) -> Style {
+    let (plain_bg, syntax_bg) = match origin {
+        LineOrigin::Addition => (theme.diff_add_bg, theme.syntax_add_bg),
+        LineOrigin::Deletion => (theme.diff_del_bg, theme.syntax_del_bg),
+        // Context lines never carry word ranges.
+        LineOrigin::Context => return Style::default(),
+    };
+    Style::default().bg(if syntax_highlighted {
+        plain_bg
+    } else {
+        syntax_bg
+    })
+}
+
 pub fn help_indicator_style(theme: &Theme) -> Style {
     Style::default().fg(theme.help_indicator).bg(theme.panel_bg)
 }
@@ -183,4 +205,53 @@ pub fn error_inline_style(theme: &Theme) -> Style {
 
 pub fn pseudo_commit_tag_style(theme: &Theme) -> Style {
     Style::default().fg(theme.file_modified)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_emphasize_with_a_tone_the_line_does_not_paint() {
+        for (name, arg) in crate::theme::THEME_CHOICES {
+            let theme = crate::theme::resolve_theme(arg);
+            let addition = word_diff_style(&theme, LineOrigin::Addition, true)
+                .bg
+                .unwrap();
+            let deletion = word_diff_style(&theme, LineOrigin::Deletion, true)
+                .bg
+                .unwrap();
+
+            assert_ne!(
+                addition, theme.syntax_add_bg,
+                "{name}: the addition emphasis is the row background"
+            );
+            assert_ne!(
+                deletion, theme.syntax_del_bg,
+                "{name}: the deletion emphasis is the row background"
+            );
+        }
+    }
+
+    #[test]
+    fn should_emphasize_with_the_row_background_the_line_does_not_paint() {
+        let theme = Theme::dark();
+
+        assert_eq!(
+            word_diff_style(&theme, LineOrigin::Addition, true).bg,
+            Some(theme.diff_add_bg)
+        );
+        assert_eq!(
+            word_diff_style(&theme, LineOrigin::Addition, false).bg,
+            Some(theme.syntax_add_bg)
+        );
+        assert_eq!(
+            word_diff_style(&theme, LineOrigin::Deletion, true).bg,
+            Some(theme.diff_del_bg)
+        );
+        assert_eq!(
+            word_diff_style(&theme, LineOrigin::Deletion, false).bg,
+            Some(theme.syntax_del_bg)
+        );
+    }
 }

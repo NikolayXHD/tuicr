@@ -100,7 +100,7 @@ impl ExportConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct AppConfig {
     pub theme: Option<String>,
@@ -136,6 +136,14 @@ pub struct AppConfig {
     pub initial_commit_selection: Option<String>,
     pub ignore_whitespace: Option<bool>,
     pub wrap: Option<bool>,
+    /// Word-level highlight of changed tokens in paired diff lines. Defaults
+    /// to true; toggle at runtime with `:set word-diff!`.
+    pub word_diff: Option<bool>,
+    /// How similar a replaced region must be before the inline diff refines it
+    /// into per-token emphasis, `similar`'s own threshold. Its default is 0.5;
+    /// lowering it (0.4 is enough for rewrapped prose) highlights more, at the
+    /// cost of emphasizing less similar pairs.
+    pub word_diff_min_ratio: Option<f64>,
     pub relative_line_numbers: Option<bool>,
     pub export_legend: Option<bool>,
     pub cursor_line: Option<bool>,
@@ -210,6 +218,8 @@ const KNOWN_KEYS: &[&str] = &[
     "initial_commit_selection",
     "ignore_whitespace",
     "wrap",
+    "word_diff",
+    "word_diff_min_ratio",
     "relative_line_numbers",
     "export_legend",
     "cursor_line",
@@ -243,7 +253,7 @@ const EXPORT_KNOWN_KEYS: &[&str] = &[
     "session_header",
 ];
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ConfigLoadOutcome {
     pub config: Option<AppConfig>,
     pub warnings: Vec<String>,
@@ -382,6 +392,29 @@ fn read_usize(table: &toml::Table, key: &str, warnings: &mut Vec<String>) -> Opt
     }
 }
 
+/// Read a similarity ratio: a number in `0..=1`, the range `similar` accepts.
+fn read_ratio(table: &toml::Table, key: &str, warnings: &mut Vec<String>) -> Option<f64> {
+    let val = table.get(key)?;
+    let Some(number) = val
+        .as_float()
+        .or_else(|| val.as_integer().map(|n| n as f64))
+    else {
+        warnings.push(format!(
+            "Warning: Config key '{key}' must be a number between 0 and 1; got '{}', ignoring",
+            val
+        ));
+        return None;
+    };
+    if (0.0..=1.0).contains(&number) {
+        Some(number)
+    } else {
+        warnings.push(format!(
+            "Warning: Config key '{key}' must be between 0 and 1; got '{number}', ignoring"
+        ));
+        None
+    }
+}
+
 /// Read a string value constrained to a set of allowed values.
 fn read_enum(
     table: &toml::Table,
@@ -455,6 +488,8 @@ fn load_config_from_path(path: &Path) -> Result<ConfigLoadOutcome> {
         ),
         ignore_whitespace: read_bool(table, "ignore_whitespace", &mut warnings),
         wrap: read_bool(table, "wrap", &mut warnings),
+        word_diff: read_bool(table, "word_diff", &mut warnings),
+        word_diff_min_ratio: read_ratio(table, "word_diff_min_ratio", &mut warnings),
         export_legend: read_bool(table, "export_legend", &mut warnings),
         cursor_line: read_bool(table, "cursor_line", &mut warnings),
         search_highlight: read_bool(table, "search_highlight", &mut warnings),
@@ -1247,6 +1282,124 @@ mod tests {
         assert_eq!(
             outcome.warnings[0],
             "Warning: Config key 'wrap' must be a boolean; ignoring value"
+        );
+    }
+
+    // word_diff
+
+    #[test]
+    fn should_default_word_diff_to_on() {
+        // The key is optional and the session default is on, so an absent key
+        // and an explicit `true` have to agree.
+        let absent = parse_config("");
+        assert_eq!(absent.config.as_ref().and_then(|cfg| cfg.word_diff), None);
+
+        let outcome = parse_config("word_diff = true\n");
+        assert_eq!(
+            outcome.config.as_ref().and_then(|cfg| cfg.word_diff),
+            Some(true)
+        );
+        assert!(outcome.warnings.is_empty());
+    }
+
+    #[test]
+    fn should_parse_word_diff_off_without_warning() {
+        let outcome = parse_config("word_diff = false\n");
+        assert_eq!(
+            outcome.config.as_ref().and_then(|cfg| cfg.word_diff),
+            Some(false)
+        );
+        assert!(
+            outcome.warnings.is_empty(),
+            "word_diff must be a known key, got warnings: {:?}",
+            outcome.warnings
+        );
+    }
+
+    #[test]
+    fn should_warn_and_ignore_word_diff_with_invalid_type() {
+        let outcome = parse_config("word_diff = \"yes\"\n");
+        assert_eq!(outcome.config.as_ref().and_then(|cfg| cfg.word_diff), None);
+        assert_eq!(outcome.warnings.len(), 1);
+        assert_eq!(
+            outcome.warnings[0],
+            "Warning: Config key 'word_diff' must be a boolean; ignoring value"
+        );
+    }
+
+    // word_diff_min_ratio
+
+    #[test]
+    fn should_parse_word_diff_min_ratio() {
+        // Unset means the library's own 0.5; a number is taken as given.
+        let absent = parse_config("");
+        assert_eq!(
+            absent
+                .config
+                .as_ref()
+                .and_then(|cfg| cfg.word_diff_min_ratio),
+            None
+        );
+
+        let outcome = parse_config("word_diff_min_ratio = 0.4\n");
+        assert_eq!(
+            outcome
+                .config
+                .as_ref()
+                .and_then(|cfg| cfg.word_diff_min_ratio),
+            Some(0.4)
+        );
+        assert!(outcome.warnings.is_empty());
+    }
+
+    #[test]
+    fn should_parse_an_integer_word_diff_min_ratio() {
+        // `0` and `1` are the extremes of the range `similar` accepts, and a
+        // TOML integer is a legitimate way to write them.
+        let outcome = parse_config("word_diff_min_ratio = 0\n");
+        assert_eq!(
+            outcome
+                .config
+                .as_ref()
+                .and_then(|cfg| cfg.word_diff_min_ratio),
+            Some(0.0)
+        );
+        assert!(outcome.warnings.is_empty());
+    }
+
+    #[test]
+    fn should_warn_and_ignore_word_diff_min_ratio_out_of_range() {
+        let outcome = parse_config("word_diff_min_ratio = 1.5\n");
+        assert_eq!(
+            outcome
+                .config
+                .as_ref()
+                .and_then(|cfg| cfg.word_diff_min_ratio),
+            None
+        );
+        assert_eq!(
+            outcome.warnings,
+            vec![
+                "Warning: Config key 'word_diff_min_ratio' must be between 0 and 1; got '1.5', ignoring"
+            ]
+        );
+    }
+
+    #[test]
+    fn should_warn_and_ignore_word_diff_min_ratio_with_invalid_type() {
+        let outcome = parse_config("word_diff_min_ratio = \"low\"\n");
+        assert_eq!(
+            outcome
+                .config
+                .as_ref()
+                .and_then(|cfg| cfg.word_diff_min_ratio),
+            None
+        );
+        assert_eq!(
+            outcome.warnings,
+            vec![
+                "Warning: Config key 'word_diff_min_ratio' must be a number between 0 and 1; got '\"low\"', ignoring"
+            ]
         );
     }
 

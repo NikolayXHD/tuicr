@@ -79,6 +79,14 @@ pub struct DiffLine {
     /// Optional syntax-highlighted spans for this line
     /// If None, use the default diff coloring
     pub highlighted_spans: Option<Vec<(Style, String)>>,
+    /// Byte ranges of word-diff emphasized tokens inside `content`.
+    ///
+    /// Computed at parse time from the hunk's deletion/addition blocks via
+    /// `similar`'s inline changes; `None` means the line has no word-level
+    /// highlight (and always when the `word_diff` flag is off). The renderers
+    /// paint `Modifier::REVERSED` over these ranges. Byte offsets are into
+    /// `content` as stored here (tabified, no line ending).
+    pub word_diff_ranges: Option<Box<[(usize, usize)]>>,
 }
 
 #[derive(Debug, Clone)]

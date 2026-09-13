@@ -28,6 +28,8 @@ impl App {
                     show_checks: options.show_pr_checks,
                     show_comments: options.show_pr_comments,
                 },
+                options.word_diff,
+                options.word_diff_min_ratio,
             );
         }
 
@@ -36,7 +38,7 @@ impl App {
             let vcs = Box::new(FileBackend::new(file_path)?);
             let vcs_info = vcs.info().clone();
             let highlighter = theme.syntax_highlighter();
-            let diff_files = vcs.get_working_tree_diff(highlighter)?;
+            let diff_files = vcs.get_working_tree_diff(highlighter, options.word_diff)?;
             let session = Self::load_or_create_session(&vcs_info, SessionDiffSource::WorkingTree);
 
             let mut app = Self::build(
@@ -60,6 +62,8 @@ impl App {
                 app.show_file_list = false;
             }
             app.focused_panel = FocusedPanel::Diff;
+            app.word_diff = options.word_diff;
+            app.word_diff_min_ratio = options.word_diff_min_ratio;
 
             return Ok(app);
         }
@@ -87,7 +91,7 @@ impl App {
             let mut vcs_info = vcs.info().clone();
             vcs_info.head_commit = base_commit;
             let highlighter = theme.syntax_highlighter();
-            let diff_files = vcs.get_working_tree_diff(highlighter)?;
+            let diff_files = vcs.get_working_tree_diff(highlighter, options.word_diff)?;
             // `git ls-files` already honors `.gitignore`, but `.tuicrignore`
             // is tuicr-specific and not known to git. Run the same post-VCS
             // filter every other mode uses so users can elide tracked-but-
@@ -115,6 +119,8 @@ impl App {
 
             app.is_pristine_mode = true;
             app.focused_panel = FocusedPanel::Diff;
+            app.word_diff = options.word_diff;
+            app.word_diff_min_ratio = options.word_diff_min_ratio;
             // Force unified view: pristine mode has no diff, so side-by-side
             // would render two identical panes. The `:diff` command is gated
             // separately so the user cannot toggle back.
@@ -133,7 +139,11 @@ impl App {
         }
 
         let vcs = crate::profile::time("startup.detect_vcs", || {
-            detect_vcs(options.git_backend_preference, options.diff_whitespace_mode)
+            detect_vcs(
+                options.git_backend_preference,
+                options.diff_whitespace_mode,
+                options.word_diff_min_ratio,
+            )
         })?;
         let vcs_info = vcs.info().clone();
         let highlighter =
@@ -163,6 +173,7 @@ impl App {
                     &commit_ids,
                     highlighter,
                     options.path_filter,
+                    options.word_diff,
                 )?;
                 let session = Self::load_or_create_staged_unstaged_and_commits_session(
                     &vcs_info,
@@ -206,7 +217,8 @@ impl App {
                     options.path_filter,
                     options.repo_url_override.clone(),
                 )?
-                .with_vcs_open_options(options.vcs_open_options());
+                .with_vcs_open_options(options.vcs_open_options())
+                .with_word_diff(options.word_diff, options.word_diff_min_ratio);
 
                 app.range_diff_files = Some(app.diff_files.clone());
                 app.commit_list = all_commits.clone();
@@ -243,6 +255,7 @@ impl App {
                 &revision_range,
                 highlighter,
                 options.path_filter,
+                options.word_diff,
             )?;
             let session = Self::load_or_create_commit_range_session(&vcs_info, &commit_ids);
             // Get commit info for the inline commit selector
@@ -268,7 +281,8 @@ impl App {
                 options.path_filter,
                 options.repo_url_override.clone(),
             )?
-            .with_vcs_open_options(options.vcs_open_options());
+            .with_vcs_open_options(options.vcs_open_options())
+            .with_word_diff(options.word_diff, options.word_diff_min_ratio);
 
             // Set up inline commit selector for multi-commit reviews
             if review_commits.len() > 1 {
@@ -308,6 +322,7 @@ impl App {
                 &vcs_info.root_path,
                 highlighter,
                 options.path_filter,
+                options.word_diff,
             )?;
             let session =
                 Self::load_or_create_session(&vcs_info, SessionDiffSource::StagedAndUnstaged);
@@ -326,7 +341,8 @@ impl App {
                 options.path_filter,
                 options.repo_url_override.clone(),
             )?
-            .with_vcs_open_options(options.vcs_open_options());
+            .with_vcs_open_options(options.vcs_open_options())
+            .with_word_diff(options.word_diff, options.word_diff_min_ratio);
 
             Ok(app)
         } else {
@@ -397,7 +413,8 @@ impl App {
                 options.path_filter,
                 options.repo_url_override.clone(),
             )?
-            .with_vcs_open_options(options.vcs_open_options());
+            .with_vcs_open_options(options.vcs_open_options())
+            .with_word_diff(options.word_diff, options.word_diff_min_ratio);
 
             app.has_more_commit = commits.len() >= VISIBLE_COMMIT_COUNT;
             app.visible_commit_count = app.commit_list.len();
@@ -409,6 +426,18 @@ impl App {
     /// can open its own the same way.
     fn with_vcs_open_options(mut self, vcs_open_options: VcsOpenOptions) -> Self {
         self.vcs_open_options = vcs_open_options;
+        self
+    }
+
+    /// Carries the startup word-diff values onto the app.
+    ///
+    /// `App::new` materializes the first diff before `main` applies the rest
+    /// of the config, so both have to arrive through `AppStartupOptions` to be
+    /// honored by that first parse — and the app fields have to agree with them
+    /// for the render gate and later reloads.
+    fn with_word_diff(mut self, word_diff: bool, word_diff_min_ratio: f32) -> Self {
+        self.word_diff = word_diff;
+        self.word_diff_min_ratio = word_diff_min_ratio;
         self
     }
 
@@ -487,6 +516,8 @@ impl App {
             focused_panel: FocusedPanel::Diff,
             diff_view_mode: DiffViewMode::Unified,
             relative_line_numbers: false,
+            word_diff: true,
+            word_diff_min_ratio: crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
             cursor_side: LineSide::New,
             file_list_state: FileListState::default(),
             comment_navigator_state: CommentNavigatorState::default(),
@@ -818,9 +849,12 @@ impl App {
                 show_checks: false,
                 show_comments: true,
             },
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_from_pr_target_with_pr_display_options(
         theme: Theme,
         comment_type_configs: Option<Vec<CommentTypeConfig>>,
@@ -829,6 +863,8 @@ impl App {
         repo_url_override: Option<ForgeRepository>,
         commit_selection: CommitSelectionStart,
         display_options: PrDisplayOptions,
+        word_diff: bool,
+        word_diff_min_ratio: f32,
     ) -> Result<Self> {
         use crate::forge::azure::az::parse_pull_request_target_azure;
         use crate::forge::bitbucket::bkt::parse_pull_request_target_bitbucket;
@@ -916,6 +952,8 @@ impl App {
             parsed,
             local_checkout_for_target.as_deref(),
             highlighter,
+            word_diff,
+            word_diff_min_ratio,
         )?;
         let opened = Self::opened_pr_with_persisted_session(opened)?;
 
@@ -952,6 +990,8 @@ impl App {
         )?;
         app.show_pr_checks = display_options.show_checks;
         app.show_pr_comments = display_options.show_comments;
+        app.word_diff = word_diff;
+        app.word_diff_min_ratio = word_diff_min_ratio;
 
         // `build` sees the PR's synthetic root, so record the real launch
         // directory here — PRs opened later from the PR tab resolve their

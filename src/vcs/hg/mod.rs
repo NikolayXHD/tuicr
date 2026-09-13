@@ -40,11 +40,12 @@ fn parse_hg_description(desc: &str) -> (String, Option<String>) {
 pub struct HgBackend {
     info: VcsInfo,
     whitespace_mode: DiffWhitespaceMode,
+    word_diff_min_ratio: f32,
 }
 
 impl HgBackend {
     /// Discover a Mercurial repository from the current directory
-    pub fn discover(whitespace_mode: DiffWhitespaceMode) -> Result<Self> {
+    pub fn discover(whitespace_mode: DiffWhitespaceMode, word_diff_min_ratio: f32) -> Result<Self> {
         // Use `hg root` to find the repository root
         // This handles being called from subdirectories
         let root_output = Command::new("hg")
@@ -58,11 +59,15 @@ impl HgBackend {
 
         let root_path = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());
 
-        Self::from_path(root_path, whitespace_mode)
+        Self::from_path(root_path, whitespace_mode, word_diff_min_ratio)
     }
 
     /// Create backend from a known path (used by discover and tests)
-    fn from_path(root_path: PathBuf, whitespace_mode: DiffWhitespaceMode) -> Result<Self> {
+    fn from_path(
+        root_path: PathBuf,
+        whitespace_mode: DiffWhitespaceMode,
+        word_diff_min_ratio: f32,
+    ) -> Result<Self> {
         // Canonicalize to resolve symlinks (e.g., /var -> /private/var on macOS)
         let root_path = root_path.canonicalize().unwrap_or(root_path);
 
@@ -85,6 +90,7 @@ impl HgBackend {
         Ok(Self {
             info,
             whitespace_mode,
+            word_diff_min_ratio,
         })
     }
 
@@ -104,6 +110,7 @@ impl HgBackend {
         &self,
         diff_args: &[&str],
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         let args = self.diff_args(diff_args);
         let mut patch_args: Vec<&str> = args.iter().copied().collect();
@@ -145,7 +152,7 @@ impl HgBackend {
             patches
         };
 
-        diff_parser::parse_file_patches(patches, highlighter)
+        diff_parser::parse_file_patches(patches, highlighter, word_diff, self.word_diff_min_ratio)
     }
 }
 
@@ -257,8 +264,12 @@ impl VcsBackend for HgBackend {
         &self.info
     }
 
-    fn get_working_tree_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
-        let mut files = self.load_diff(&["diff"], highlighter)?;
+    fn get_working_tree_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
+        let mut files = self.load_diff(&["diff"], highlighter, word_diff)?;
         apply_container_full_file_highlight(
             &self.info.root_path,
             ".",
@@ -401,6 +412,7 @@ impl VcsBackend for HgBackend {
         &self,
         revision_range: &ResolvedRevisionRange<'_>,
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         let commit_ids = &revision_range.commit_ids;
         if commit_ids.is_empty() {
@@ -447,7 +459,7 @@ impl VcsBackend for HgBackend {
         };
 
         let diff_args = ["diff", "-r", &from_rev, "-r", newest_short];
-        let mut files = self.load_diff(&diff_args, highlighter)?;
+        let mut files = self.load_diff(&diff_args, highlighter, word_diff)?;
         apply_container_full_file_highlight(
             &self.info.root_path,
             &from_rev,
@@ -524,6 +536,7 @@ impl VcsBackend for HgBackend {
         &self,
         commit_ids: &[String],
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         if commit_ids.is_empty() {
             return Err(TuicrError::NoChanges);
@@ -555,7 +568,7 @@ impl VcsBackend for HgBackend {
         };
 
         let diff_args = ["diff", "-r", &from_rev];
-        let mut files = self.load_diff(&diff_args, highlighter)?;
+        let mut files = self.load_diff(&diff_args, highlighter, word_diff)?;
         apply_container_full_file_highlight(
             &self.info.root_path,
             &from_rev,
@@ -667,7 +680,11 @@ mod tests {
 
         let root_path = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());
 
-        HgBackend::from_path(root_path, DiffWhitespaceMode::Normal)
+        HgBackend::from_path(
+            root_path,
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
     }
 
     /// Create a temporary hg repo for testing.
@@ -736,8 +753,12 @@ mod tests {
         };
 
         // Use from_path directly to avoid set_current_dir race conditions
-        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
 
         // Canonicalize temp path to handle macOS /var -> /private/var symlink
         let expected_path = temp.path().canonicalize().unwrap();
@@ -745,7 +766,7 @@ mod tests {
         assert_eq!(backend.info().vcs_type, VcsType::Mercurial);
 
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("Failed to get diff");
 
         assert_eq!(files.len(), 1);
@@ -777,10 +798,14 @@ mod tests {
             .unwrap();
         fs::write(temp.path().join(&path), "base\nchanged\n").unwrap();
 
-        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("structured hg diff should parse");
 
         assert_eq!(files.len(), 1);
@@ -796,19 +821,22 @@ mod tests {
 
         fs::write(temp.path().join("hello.txt"), " hello world \n")
             .expect("Failed to write whitespace-only edit");
-        let backend =
-            HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::IgnoreAll)
-                .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::IgnoreAll,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
 
         assert!(matches!(
-            backend.get_working_tree_diff(&SyntaxHighlighter::default()),
+            backend.get_working_tree_diff(&SyntaxHighlighter::default(), true),
             Err(TuicrError::NoChanges)
         ));
 
         fs::write(temp.path().join("hello.txt"), " hello ship \n")
             .expect("Failed to write non-whitespace edit");
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("non-whitespace edit should still produce a diff");
         assert_eq!(files.len(), 1);
     }
@@ -833,9 +861,12 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
 
-        let backend =
-            HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::IgnoreAll)
-                .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::IgnoreAll,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
         let commits = backend
             .get_recent_commits(0, 5)
             .expect("Failed to get commits");
@@ -847,7 +878,8 @@ mod tests {
         assert!(matches!(
             backend.get_working_tree_with_commits_diff(
                 std::slice::from_ref(&whitespace_commit.id),
-                &SyntaxHighlighter::default()
+                &SyntaxHighlighter::default(),
+                true,
             ),
             Err(TuicrError::NoChanges)
         ));
@@ -858,6 +890,7 @@ mod tests {
             .get_working_tree_with_commits_diff(
                 std::slice::from_ref(&whitespace_commit.id),
                 &SyntaxHighlighter::default(),
+                true,
             )
             .expect("non-whitespace edit should still produce a diff");
         assert_eq!(files.len(), 1);
@@ -871,8 +904,12 @@ mod tests {
         };
 
         // Use from_path directly to avoid set_current_dir race conditions
-        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
 
         // Canonicalize temp path to handle macOS /var -> /private/var symlink
         let expected_path = temp.path().canonicalize().unwrap();
@@ -949,8 +986,12 @@ mod tests {
             return;
         };
 
-        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
 
         let commits = backend
             .get_recent_commits(0, 5)
@@ -977,8 +1018,12 @@ mod tests {
             return;
         };
 
-        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
 
         let commits = backend
             .get_recent_commits(0, 5)
@@ -993,6 +1038,7 @@ mod tests {
                 RevisionDiffTarget::CommitList,
             ),
             &SyntaxHighlighter::default(),
+            true,
         );
 
         // Note: Sapling (Meta's hg fork) may fail with "id_dag_snapshot()" error
@@ -1074,11 +1120,15 @@ mod tests {
             return;
         };
 
-        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
 
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("Failed to get diff");
 
         // hg should show the rename
@@ -1147,11 +1197,15 @@ mod tests {
             return;
         };
 
-        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
 
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("Failed to get diff");
 
         assert!(!files.is_empty(), "Expected at least one file change");
@@ -1207,11 +1261,15 @@ mod tests {
             return;
         };
 
-        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
 
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("Failed to get diff");
 
         assert_eq!(files.len(), 1, "Expected one file");
@@ -1318,13 +1376,17 @@ mod tests {
             return;
         };
 
-        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
 
         // The batched `hg cat` behind container highlighting must resolve the
         // name verbatim rather than treating `re:` as a regex pattern.
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("diff should succeed for a pattern-like file name");
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].new_path.as_deref(), Some(rel.as_path()));
@@ -1348,10 +1410,14 @@ mod tests {
             return;
         };
 
-        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("Failed to get diff");
         assert_eq!(files.len(), 1);
 
@@ -1399,11 +1465,15 @@ mod tests {
             .output()
             .expect("Failed to remove file");
 
-        let backend = HgBackend::from_path(temp.path().to_path_buf(), DiffWhitespaceMode::Normal)
-            .expect("Failed to create hg backend");
+        let backend = HgBackend::from_path(
+            temp.path().to_path_buf(),
+            DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("Failed to create hg backend");
 
         let files = backend
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .expect("Failed to get diff");
 
         assert_eq!(files.len(), 1, "Expected one file");

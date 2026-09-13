@@ -320,7 +320,11 @@ mod tests {
         fn info(&self) -> &VcsInfo {
             &self.info
         }
-        fn get_working_tree_diff(&self, _h: &SyntaxHighlighter) -> TuicrResult<Vec<DiffFile>> {
+        fn get_working_tree_diff(
+            &self,
+            _h: &SyntaxHighlighter,
+            _word_diff: bool,
+        ) -> TuicrResult<Vec<DiffFile>> {
             Err(TuicrError::NoChanges)
         }
         fn fetch_context_lines(

@@ -12,7 +12,11 @@ impl VcsBackend for DummyVcs {
         &self.info
     }
 
-    fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_working_tree_diff(
+        &self,
+        _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         Err(TuicrError::NoChanges)
     }
 
@@ -49,6 +53,7 @@ fn build_scroll_app(n: usize, viewport: usize, scroll_offset_config: usize) -> A
             old_lineno: Some(i as u32),
             new_lineno: Some(i as u32),
             highlighted_spans: None,
+            word_diff_ranges: None,
         })
         .collect();
 

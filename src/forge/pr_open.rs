@@ -61,6 +61,8 @@ pub fn open_pull_request(
     target: PullRequestTarget,
     local_checkout: Option<&Path>,
     highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    word_diff_min_ratio: f32,
 ) -> Result<OpenedPullRequest> {
     let (details, patches, commits, review_metadata, pr_info) = fetch_pr_data(backend, target)?;
     prepare_open_pr(
@@ -71,6 +73,8 @@ pub fn open_pull_request(
         pr_info,
         local_checkout,
         highlighter,
+        word_diff,
+        word_diff_min_ratio,
     )
 }
 
@@ -99,6 +103,7 @@ pub fn fetch_pr_data(backend: &dyn ForgeBackend, target: PullRequestTarget) -> R
 /// parse keeps an ignored large file from being highlighted at all. Runs on
 /// the main thread because `SyntaxHighlighter` is not trivially
 /// `Send`-cloneable.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_open_pr(
     details: PullRequestDetails,
     patches: Vec<FilePatch>,
@@ -107,6 +112,8 @@ pub fn prepare_open_pr(
     pr_info: PullRequestInfo,
     local_checkout: Option<&Path>,
     highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    word_diff_min_ratio: f32,
 ) -> Result<OpenedPullRequest> {
     let had_patches = !patches.is_empty();
     let patches = match local_checkout {
@@ -117,7 +124,7 @@ pub fn prepare_open_pr(
     let diff_files = if had_patches && patches.is_empty() {
         Vec::new()
     } else {
-        match parse_file_patches(patches, highlighter) {
+        match parse_file_patches(patches, highlighter, word_diff, word_diff_min_ratio) {
             Ok(files) => files,
             Err(TuicrError::NoChanges) => {
                 return Err(TuicrError::Forge(format!(
@@ -293,7 +300,15 @@ index 1111111..2222222 100644
         let target = PullRequestTarget::with_repository(repo(), 125, "125");
         let highlighter = SyntaxHighlighter::default();
         // when
-        let opened = open_pull_request(&backend, target, None, &highlighter).unwrap();
+        let opened = open_pull_request(
+            &backend,
+            target,
+            None,
+            &highlighter,
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .unwrap();
         // then
         assert_eq!(opened.diff_files.len(), 1);
         assert_eq!(opened.key.head_sha, "abcdef0123456789");
@@ -359,7 +374,15 @@ rename to new_name.rs
         let target = PullRequestTarget::with_repository(repo(), 125, "125");
         let highlighter = SyntaxHighlighter::default();
         // when
-        let opened = open_pull_request(&backend, target, None, &highlighter).unwrap();
+        let opened = open_pull_request(
+            &backend,
+            target,
+            None,
+            &highlighter,
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .unwrap();
         // then — all four files are recognized with correct statuses
         assert_eq!(opened.diff_files.len(), 4);
         let statuses: Vec<(String, crate::model::FileStatus)> = opened
@@ -398,7 +421,15 @@ rename to new_name.rs
         let target = PullRequestTarget::with_repository(repo(), 125, "125");
         let highlighter = SyntaxHighlighter::default();
         // when
-        let err = open_pull_request(&backend, target, None, &highlighter).unwrap_err();
+        let err = open_pull_request(
+            &backend,
+            target,
+            None,
+            &highlighter,
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .unwrap_err();
         // then
         let msg = err.to_string();
         assert!(
@@ -439,6 +470,8 @@ rename to new_name.rs
             crate::forge::traits::PullRequestInfo::from_details(details()),
             Some(dir.path()),
             &highlighter,
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("ignored patch must never reach the parser");
         // then only the kept file was parsed into the review
@@ -470,6 +503,8 @@ rename to new_name.rs
             crate::forge::traits::PullRequestInfo::from_details(details()),
             Some(dir.path()),
             &highlighter,
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("an ignored-only PR should open as an empty review");
 

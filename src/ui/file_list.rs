@@ -308,6 +308,7 @@ mod tests {
         fn get_working_tree_diff(
             &self,
             _hl: &crate::syntax::SyntaxHighlighter,
+            _word_diff: bool,
         ) -> crate::error::Result<Vec<DiffFile>> {
             Ok(Vec::new())
         }

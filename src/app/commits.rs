@@ -255,6 +255,7 @@ impl App {
                 &self.vcs_info.root_path,
                 highlighter,
                 self.path_filter.as_deref(),
+                self.word_diff,
             ) {
                 Ok(diff_files) => {
                     self.diff_files = diff_files;
@@ -954,6 +955,7 @@ impl App {
             &ResolvedRevisionRange::from_commit_ids(&selected_ids, RevisionDiffTarget::CommitList),
             highlighter,
             self.path_filter.as_deref(),
+            self.word_diff,
         )?;
 
         if diff_files.is_empty() {
@@ -1080,6 +1082,7 @@ impl App {
                     &fetch_source,
                     highlighter,
                     self.path_filter.as_deref(),
+                    self.word_diff,
                 ) {
                     Ok(files) => files,
                     Err(TuicrError::NoChanges) => Vec::new(),

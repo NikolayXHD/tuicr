@@ -13,6 +13,8 @@ pub fn get_working_tree_diff(
     repo: &Repository,
     whitespace_mode: DiffWhitespaceMode,
     highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    region_min_ratio: f32,
 ) -> Result<Vec<DiffFile>> {
     // Unborn HEAD (fresh `git init` / `git clone` of an empty remote) has no
     // tree to compare against; diff against an empty baseline so freshly
@@ -25,7 +27,7 @@ pub fn get_working_tree_diff(
     opts.recurse_untracked_dirs(true);
 
     let diff = repo.diff_tree_to_workdir_with_index(head.as_ref(), Some(&mut opts))?;
-    let mut files = parse_diff(&diff, highlighter)?;
+    let mut files = parse_diff(&diff, highlighter, word_diff, region_min_ratio)?;
     enhance_with_full_file_highlight(
         &mut files,
         highlighter,
@@ -44,13 +46,15 @@ pub fn get_staged_diff(
     repo: &Repository,
     whitespace_mode: DiffWhitespaceMode,
     highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    region_min_ratio: f32,
 ) -> Result<Vec<DiffFile>> {
     let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
     let index = repo.index()?;
     let mut opts = diff_options(whitespace_mode);
 
     let diff = repo.diff_tree_to_index(head.as_ref(), Some(&index), Some(&mut opts))?;
-    let mut files = parse_diff(&diff, highlighter)?;
+    let mut files = parse_diff(&diff, highlighter, word_diff, region_min_ratio)?;
     enhance_with_full_file_highlight(
         &mut files,
         highlighter,
@@ -107,6 +111,8 @@ pub fn get_unstaged_diff(
     repo: &Repository,
     whitespace_mode: DiffWhitespaceMode,
     highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    region_min_ratio: f32,
 ) -> Result<Vec<DiffFile>> {
     let index = repo.index()?;
     let mut opts = diff_options(whitespace_mode);
@@ -115,7 +121,7 @@ pub fn get_unstaged_diff(
     opts.recurse_untracked_dirs(true);
 
     let diff = repo.diff_index_to_workdir(Some(&index), Some(&mut opts))?;
-    let mut files = parse_diff(&diff, highlighter)?;
+    let mut files = parse_diff(&diff, highlighter, word_diff, region_min_ratio)?;
     enhance_with_full_file_highlight(
         &mut files,
         highlighter,
@@ -133,6 +139,8 @@ pub fn get_commit_range_diff(
     revision_range: &ResolvedRevisionRange<'_>,
     whitespace_mode: DiffWhitespaceMode,
     highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    region_min_ratio: f32,
 ) -> Result<Vec<DiffFile>> {
     let (old_tree, new_tree) = match &revision_range.diff_target {
         RevisionDiffTarget::CommitList => {
@@ -148,7 +156,15 @@ pub fn get_commit_range_diff(
         }
     };
 
-    diff_commit_trees(repo, old_tree, new_tree, whitespace_mode, highlighter)
+    diff_commit_trees(
+        repo,
+        old_tree,
+        new_tree,
+        whitespace_mode,
+        highlighter,
+        word_diff,
+        region_min_ratio,
+    )
 }
 
 fn commit_list_range_trees<'repo>(
@@ -187,11 +203,13 @@ fn diff_commit_trees(
     new_tree: git2::Tree<'_>,
     whitespace_mode: DiffWhitespaceMode,
     highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    region_min_ratio: f32,
 ) -> Result<Vec<DiffFile>> {
     let mut opts = diff_options(whitespace_mode);
 
     let diff = repo.diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), Some(&mut opts))?;
-    let mut files = parse_diff(&diff, highlighter)?;
+    let mut files = parse_diff(&diff, highlighter, word_diff, region_min_ratio)?;
     enhance_with_full_file_highlight(
         &mut files,
         highlighter,
@@ -212,6 +230,8 @@ pub fn get_working_tree_with_commits_diff(
     commit_ids: &[String],
     whitespace_mode: DiffWhitespaceMode,
     highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    region_min_ratio: f32,
 ) -> Result<Vec<DiffFile>> {
     if commit_ids.is_empty() {
         return Err(TuicrError::NoChanges);
@@ -232,7 +252,7 @@ pub fn get_working_tree_with_commits_diff(
     opts.recurse_untracked_dirs(true);
 
     let diff = repo.diff_tree_to_workdir_with_index(old_tree.as_ref(), Some(&mut opts))?;
-    let mut files = parse_diff(&diff, highlighter)?;
+    let mut files = parse_diff(&diff, highlighter, word_diff, region_min_ratio)?;
     enhance_with_full_file_highlight(
         &mut files,
         highlighter,
@@ -268,7 +288,12 @@ fn read_path_from_index(repo: &Repository, index: &git2::Index, path: &Path) -> 
     Some(String::from_utf8_lossy(blob.content()).into_owned())
 }
 
-fn parse_diff(diff: &Diff, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+fn parse_diff(
+    diff: &Diff,
+    highlighter: &SyntaxHighlighter,
+    word_diff: bool,
+    region_min_ratio: f32,
+) -> Result<Vec<DiffFile>> {
     let mut files: Vec<DiffFile> = Vec::new();
 
     // Untracked files larger than this are shown in the file list but their
@@ -295,7 +320,14 @@ fn parse_diff(diff: &Diff, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFi
         let hunks = if is_binary || is_too_large {
             Vec::new()
         } else {
-            parse_hunks(diff, delta_idx, highlighter, syntax_path)?
+            parse_hunks(
+                diff,
+                delta_idx,
+                highlighter,
+                syntax_path,
+                word_diff,
+                region_min_ratio,
+            )?
         };
 
         let content_hash = DiffFile::compute_content_hash(&hunks);
@@ -323,6 +355,8 @@ fn parse_hunks(
     delta_idx: usize,
     highlighter: &SyntaxHighlighter,
     file_path: Option<&Path>,
+    word_diff: bool,
+    region_min_ratio: f32,
 ) -> Result<Vec<DiffHunk>> {
     let mut hunks: Vec<DiffHunk> = Vec::new();
 
@@ -372,8 +406,22 @@ fn parse_hunks(
                 _ => (None, None),
             };
 
+            // Same rule as `diff_parser::parse_hunk`: ranges are byte offsets
+            // into the tabified content above.
+            let word_diff_ranges = if word_diff {
+                crate::vcs::word_diff::word_diff_ranges_for_hunk(
+                    &line_contents,
+                    &line_origins,
+                    region_min_ratio,
+                )
+            } else {
+                vec![None; line_contents.len()]
+            };
+
             let mut lines: Vec<DiffLine> = Vec::with_capacity(line_contents.len());
-            for (idx, content) in line_contents.into_iter().enumerate() {
+            for (idx, (content, word_diff_ranges)) in
+                line_contents.into_iter().zip(word_diff_ranges).enumerate()
+            {
                 let origin = line_origins[idx];
                 let (old_lineno, new_lineno) = line_numbers[idx];
 
@@ -391,6 +439,7 @@ fn parse_hunks(
                     old_lineno,
                     new_lineno,
                     highlighted_spans,
+                    word_diff_ranges,
                 });
             }
 
@@ -447,7 +496,12 @@ mod tests {
             .unwrap();
         let highlighter = SyntaxHighlighter::default();
 
-        let result = parse_diff(&diff, &highlighter);
+        let result = parse_diff(
+            &diff,
+            &highlighter,
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        );
 
         assert!(matches!(result, Err(TuicrError::NoChanges)));
     }
@@ -473,6 +527,8 @@ mod tests {
             &repo,
             DiffWhitespaceMode::Normal,
             &SyntaxHighlighter::default(),
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("failed to get diff");
 
@@ -501,6 +557,8 @@ mod tests {
             &repo,
             DiffWhitespaceMode::Normal,
             &SyntaxHighlighter::default(),
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("failed to get diff");
         assert_eq!(files.len(), 1);
@@ -537,11 +595,23 @@ mod tests {
 
         let highlighter = SyntaxHighlighter::default();
 
-        let unstaged = get_unstaged_diff(&repo, DiffWhitespaceMode::Normal, &highlighter)
-            .expect("unstaged diff failed");
+        let unstaged = get_unstaged_diff(
+            &repo,
+            DiffWhitespaceMode::Normal,
+            &highlighter,
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("unstaged diff failed");
         assert_eq!(unstaged.len(), 1);
         assert!(matches!(
-            get_staged_diff(&repo, DiffWhitespaceMode::Normal, &highlighter),
+            get_staged_diff(
+                &repo,
+                DiffWhitespaceMode::Normal,
+                &highlighter,
+                true,
+                crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO
+            ),
             Err(TuicrError::NoChanges)
         ));
 
@@ -551,11 +621,23 @@ mod tests {
             .expect("failed to add file to index");
         index.write().expect("failed to write index");
 
-        let staged = get_staged_diff(&repo, DiffWhitespaceMode::Normal, &highlighter)
-            .expect("staged diff failed");
+        let staged = get_staged_diff(
+            &repo,
+            DiffWhitespaceMode::Normal,
+            &highlighter,
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        )
+        .expect("staged diff failed");
         assert_eq!(staged.len(), 1);
         assert!(matches!(
-            get_unstaged_diff(&repo, DiffWhitespaceMode::Normal, &highlighter),
+            get_unstaged_diff(
+                &repo,
+                DiffWhitespaceMode::Normal,
+                &highlighter,
+                true,
+                crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO
+            ),
             Err(TuicrError::NoChanges)
         ));
     }
@@ -576,6 +658,8 @@ mod tests {
             &repo,
             DiffWhitespaceMode::Normal,
             &SyntaxHighlighter::default(),
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("unborn HEAD should produce a diff against an empty tree");
 
@@ -599,6 +683,8 @@ mod tests {
             &repo,
             DiffWhitespaceMode::IgnoreAll,
             &SyntaxHighlighter::default(),
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("whitespace-only edit may surface as a no-op diff file");
         assert_eq!(files.len(), 1);
@@ -611,6 +697,8 @@ mod tests {
             &repo,
             DiffWhitespaceMode::IgnoreAll,
             &SyntaxHighlighter::default(),
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("non-whitespace edit should still produce a diff");
         assert_eq!(files.len(), 1);
@@ -636,6 +724,8 @@ mod tests {
             &repo,
             DiffWhitespaceMode::IgnoreAll,
             &SyntaxHighlighter::default(),
+            true,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("mode-only edit should still produce a diff");
         assert_eq!(files.len(), 1);
@@ -763,25 +853,33 @@ mod tests {
             (
                 "libgit2",
                 Box::new(
-                    Libgit2Backend::discover_from(repo.path(), DiffWhitespaceMode::Normal)
-                        .expect("failed to open libgit2 backend"),
+                    Libgit2Backend::discover_from(
+                        repo.path(),
+                        DiffWhitespaceMode::Normal,
+                        crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+                    )
+                    .expect("failed to open libgit2 backend"),
                 ),
             ),
             (
                 "git cli",
                 Box::new(
-                    GitCliBackend::discover_from(repo.path(), DiffWhitespaceMode::Normal)
-                        .expect("failed to open git cli backend"),
+                    GitCliBackend::discover_from(
+                        repo.path(),
+                        DiffWhitespaceMode::Normal,
+                        crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+                    )
+                    .expect("failed to open git cli backend"),
                 ),
             ),
         ];
 
         for (label, backend) in backends {
             let highlighted = backend
-                .get_working_tree_diff(&SyntaxHighlighter::default())
+                .get_working_tree_diff(&SyntaxHighlighter::default(), true)
                 .unwrap_or_else(|e| panic!("{label}: highlighted fetch failed: {e}"));
             let plain = backend
-                .get_working_tree_diff(&SyntaxHighlighter::plain())
+                .get_working_tree_diff(&SyntaxHighlighter::plain(), true)
                 .unwrap_or_else(|e| panic!("{label}: plain fetch failed: {e}"));
 
             assert_files_match(&highlighted, &plain, label);

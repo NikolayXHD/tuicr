@@ -73,6 +73,9 @@ two-face = { version = "0.5", default-features = false, features = ["syntect-def
 # Terminal background detection
 terminal-colorsaurus = "1"
 pulldown-cmark = { version = "0.13.4", default-features = false }
+# Word-level diff: `inline` gives `iter_all_inline_changes`, `unicode` tokenizes
+# by UAX#29 word boundaries (via the `unicode-segmentation` already in the tree).
+similar = { version = "3.2.0", features = ["inline", "unicode"] }
 
 # Git operations
 [target.'cfg(not(target_env = "musl"))'.dependencies]

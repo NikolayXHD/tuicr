@@ -361,7 +361,11 @@ mod tests {
             &self.info
         }
 
-        fn get_working_tree_diff(&self, _h: &SyntaxHighlighter) -> TuicrResult<Vec<DiffFile>> {
+        fn get_working_tree_diff(
+            &self,
+            _h: &SyntaxHighlighter,
+            _word_diff: bool,
+        ) -> TuicrResult<Vec<DiffFile>> {
             Err(TuicrError::NoChanges)
         }
 
@@ -435,6 +439,7 @@ mod tests {
                 old_lineno: Some(start + offset),
                 new_lineno: Some(start + offset),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             })
             .collect();
         DiffHunk {

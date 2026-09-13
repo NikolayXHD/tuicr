@@ -11,7 +11,11 @@ impl VcsBackend for DummyVcs {
         &self.info
     }
 
-    fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_working_tree_diff(
+        &self,
+        _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         Err(TuicrError::NoChanges)
     }
 
@@ -293,6 +297,7 @@ fn one_line_hunk() -> DiffHunk {
             old_lineno: None,
             new_lineno: Some(1),
             highlighted_spans: None,
+            word_diff_ranges: None,
         }],
         old_start: 1,
         old_count: 1,

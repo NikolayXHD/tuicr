@@ -22,7 +22,8 @@ use crate::ui::diff_view::{
 use crate::ui::styles;
 use crate::ui::text_utils::{
     apply_search_highlight_pairs, apply_search_highlight_spans, apply_search_highlight_text,
-    truncate_or_pad, truncate_or_pad_pairs_by_chars, truncate_or_pad_spans, wrap_spans,
+    apply_word_diff_spans, truncate_or_pad, truncate_or_pad_pairs_by_chars, truncate_or_pad_spans,
+    wrap_spans,
 };
 use crate::vcs::git::calculate_gap;
 
@@ -41,21 +42,36 @@ fn content_spans_for_diff_line(
     dl: &DiffLine,
     origin: LineOrigin,
     search: Option<(&str, Style)>,
+    word_diff: bool,
 ) -> Vec<Span<'static>> {
     let base = match origin {
         LineOrigin::Context => styles::diff_context_style(theme),
         LineOrigin::Addition => styles::diff_add_style(theme),
         LineOrigin::Deletion => styles::diff_del_style(theme),
     };
-    let spans: Vec<Span<'static>> = if let Some(ref h) = dl.highlighted_spans {
-        h.iter().map(|(s, t)| Span::styled(t.clone(), *s)).collect()
+    let mut spans: Vec<(Style, String)> = if let Some(ref h) = dl.highlighted_spans {
+        h.clone()
     } else {
-        vec![Span::styled(dl.content.clone(), base)]
+        vec![(base, dl.content.clone())]
     };
-    match search {
-        Some((needle, hl)) => apply_search_highlight_spans(spans, needle, hl),
-        None => spans,
+    // Word-level highlights first, then the search pass: both work on the full
+    // line text, and the search layer stays on top.
+    if word_diff && let Some(ranges) = dl.word_diff_ranges.as_deref() {
+        spans = apply_word_diff_spans(
+            &spans,
+            ranges,
+            styles::word_diff_style(theme, origin, dl.highlighted_spans.is_some()),
+        );
     }
+    if let Some((needle, hl)) = search
+        && let Some(highlighted) = apply_search_highlight_pairs(&spans, needle, hl)
+    {
+        spans = highlighted;
+    }
+    spans
+        .into_iter()
+        .map(|(style, text)| Span::styled(text, style))
+        .collect()
 }
 
 fn searched_cell_spans(
@@ -77,13 +93,27 @@ fn plain_cell_spans(
     style: Style,
     width: usize,
     search: Option<(&str, Style)>,
+    word_diff_ranges: Option<&[(usize, usize)]>,
+    emphasis: Style,
 ) -> Vec<Span<'static>> {
+    let Some(ranges) = word_diff_ranges else {
+        if let Some((needle, hl)) = search
+            && let Some(highlighted) = apply_search_highlight_text(content, style, needle, hl)
+        {
+            return truncate_or_pad_pairs_by_chars(&highlighted, width, style);
+        }
+        return vec![Span::styled(truncate_or_pad(content, width), style)];
+    };
+
+    // Word-level highlights are patched over the full line before the search
+    // pass and before the width clamp below, which both need untruncated text.
+    let mut pairs = apply_word_diff_spans(&[(style, content.to_string())], ranges, emphasis);
     if let Some((needle, hl)) = search
-        && let Some(highlighted) = apply_search_highlight_text(content, style, needle, hl)
+        && let Some(highlighted) = apply_search_highlight_pairs(&pairs, needle, hl)
     {
-        return truncate_or_pad_pairs_by_chars(&highlighted, width, style);
+        pairs = highlighted;
     }
-    vec![Span::styled(truncate_or_pad(content, width), style)]
+    truncate_or_pad_pairs_by_chars(&pairs, width, style)
 }
 
 fn column_pad_style(theme: &Theme, dl: &DiffLine, origin: LineOrigin) -> Style {
@@ -1235,6 +1265,13 @@ fn render_sbs_expanded_context_line(
         ec_style,
         content_width,
         ctx.search_for(*line_idx),
+        // Expanded context lines are never paired, so this is normally empty.
+        if ctx.app.word_diff {
+            expanded_line.word_diff_ranges.as_deref()
+        } else {
+            None
+        },
+        styles::word_diff_style(theme, LineOrigin::Context, false),
     );
     let mut line_spans = vec![
         Span::styled(indicator, styles::current_line_indicator_style(theme)),
@@ -1416,6 +1453,12 @@ fn render_context_line_side_by_side(
                 styles::diff_context_style(ctx.theme),
                 ctx.content_width,
                 search,
+                if ctx.app.word_diff {
+                    diff_line.word_diff_ranges.as_deref()
+                } else {
+                    None
+                },
+                styles::word_diff_style(ctx.theme, LineOrigin::Context, false),
             )
         };
 
@@ -1438,8 +1481,13 @@ fn render_context_line_side_by_side(
 
         lines.push(Line::from(spans));
 
-        let content =
-            content_spans_for_diff_line(ctx.theme, diff_line, LineOrigin::Context, search);
+        let content = content_spans_for_diff_line(
+            ctx.theme,
+            diff_line,
+            LineOrigin::Context,
+            search,
+            ctx.app.word_diff,
+        );
         let ctx_style = styles::diff_context_style(ctx.theme);
         let (lp, rp) = sbs_row_prefixes(
             ctx.theme,
@@ -1552,6 +1600,7 @@ fn render_deletion_addition_pair_side_by_side(
                     ctx.lineno_width,
                     ctx.display_lineno(del_line.old_lineno, line_idx),
                     ctx.search_for(line_idx),
+                    ctx.app.word_diff,
                 );
             } else {
                 add_empty_column_spans(&mut spans, ctx.content_width, ctx.lineno_width);
@@ -1569,6 +1618,7 @@ fn render_deletion_addition_pair_side_by_side(
                     ctx.lineno_width,
                     ctx.display_lineno(add_line.new_lineno, line_idx),
                     ctx.search_for(line_idx),
+                    ctx.app.word_diff,
                 );
             } else {
                 add_empty_column_spans(&mut spans, ctx.content_width, ctx.lineno_width);
@@ -1585,6 +1635,7 @@ fn render_deletion_addition_pair_side_by_side(
                             dl,
                             LineOrigin::Deletion,
                             ctx.search_for(line_idx),
+                            ctx.app.word_diff,
                         ),
                         column_pad_style(ctx.theme, dl, LineOrigin::Deletion),
                         "▌",
@@ -1601,6 +1652,7 @@ fn render_deletion_addition_pair_side_by_side(
                             al,
                             LineOrigin::Addition,
                             ctx.search_for(line_idx),
+                            ctx.app.word_diff,
                         ),
                         column_pad_style(ctx.theme, al, LineOrigin::Addition),
                         "▌",
@@ -1729,6 +1781,7 @@ fn render_standalone_addition_side_by_side(
             ctx.lineno_width,
             ctx.display_lineno(diff_line.new_lineno, line_idx),
             ctx.search_for(line_idx),
+            ctx.app.word_diff,
         );
 
         lines.push(Line::from(spans));
@@ -1739,6 +1792,7 @@ fn render_standalone_addition_side_by_side(
             diff_line,
             LineOrigin::Addition,
             ctx.search_for(line_idx),
+            ctx.app.word_diff,
         );
         let right_pad = column_pad_style(ctx.theme, diff_line, LineOrigin::Addition);
         let (lp, rp) = sbs_row_prefixes(
@@ -1862,6 +1916,7 @@ fn render_commit_message_line_side_by_side(
 }
 
 /// Add deletion line spans to the spans vector
+#[allow(clippy::too_many_arguments)]
 fn add_deletion_spans(
     theme: &Theme,
     spans: &mut Vec<Span>,
@@ -1870,6 +1925,7 @@ fn add_deletion_spans(
     lw: usize,
     display_lineno: Option<u32>,
     search: Option<(&str, Style)>,
+    word_diff: bool,
 ) {
     let line_num = display_lineno
         .map(|n| format!("{n:>lw$}"))
@@ -1881,11 +1937,30 @@ fn add_deletion_spans(
     ));
     spans.push(Span::styled("▌".to_string(), styles::diff_del_style(theme)));
 
+    let word_diff_ranges = if word_diff {
+        diff_line.word_diff_ranges.as_deref()
+    } else {
+        None
+    };
+
     // Use syntax highlighting if available
     if let Some(ref highlighted) = diff_line.highlighted_spans {
         let syntax_pad_style = Style::default().fg(theme.diff_del).bg(theme.syntax_del_bg);
-        let content_spans =
-            searched_cell_spans(highlighted, content_width, syntax_pad_style, search);
+        let content_spans = match word_diff_ranges {
+            Some(ranges) => {
+                let highlighted = apply_word_diff_spans(
+                    highlighted,
+                    ranges,
+                    styles::word_diff_style(
+                        theme,
+                        LineOrigin::Deletion,
+                        diff_line.highlighted_spans.is_some(),
+                    ),
+                );
+                searched_cell_spans(&highlighted, content_width, syntax_pad_style, search)
+            }
+            None => searched_cell_spans(highlighted, content_width, syntax_pad_style, search),
+        };
         spans.extend(content_spans);
     } else {
         spans.extend(plain_cell_spans(
@@ -1893,11 +1968,18 @@ fn add_deletion_spans(
             styles::diff_del_style(theme),
             content_width,
             search,
+            word_diff_ranges,
+            styles::word_diff_style(
+                theme,
+                LineOrigin::Deletion,
+                diff_line.highlighted_spans.is_some(),
+            ),
         ));
     }
 }
 
 /// Add addition line spans to the spans vector
+#[allow(clippy::too_many_arguments)]
 fn add_addition_spans(
     theme: &Theme,
     spans: &mut Vec<Span>,
@@ -1906,6 +1988,7 @@ fn add_addition_spans(
     lw: usize,
     display_lineno: Option<u32>,
     search: Option<(&str, Style)>,
+    word_diff: bool,
 ) {
     let line_num = display_lineno
         .map(|n| format!("{n:>lw$}"))
@@ -1917,11 +2000,30 @@ fn add_addition_spans(
     ));
     spans.push(Span::styled("▌".to_string(), styles::diff_add_style(theme)));
 
+    let word_diff_ranges = if word_diff {
+        diff_line.word_diff_ranges.as_deref()
+    } else {
+        None
+    };
+
     // Use syntax highlighting if available
     if let Some(ref highlighted) = diff_line.highlighted_spans {
         let syntax_pad_style = Style::default().fg(theme.diff_add).bg(theme.syntax_add_bg);
-        let content_spans =
-            searched_cell_spans(highlighted, content_width, syntax_pad_style, search);
+        let content_spans = match word_diff_ranges {
+            Some(ranges) => {
+                let highlighted = apply_word_diff_spans(
+                    highlighted,
+                    ranges,
+                    styles::word_diff_style(
+                        theme,
+                        LineOrigin::Addition,
+                        diff_line.highlighted_spans.is_some(),
+                    ),
+                );
+                searched_cell_spans(&highlighted, content_width, syntax_pad_style, search)
+            }
+            None => searched_cell_spans(highlighted, content_width, syntax_pad_style, search),
+        };
         spans.extend(content_spans);
     } else {
         spans.extend(plain_cell_spans(
@@ -1929,6 +2031,12 @@ fn add_addition_spans(
             styles::diff_add_style(theme),
             content_width,
             search,
+            word_diff_ranges,
+            styles::word_diff_style(
+                theme,
+                LineOrigin::Addition,
+                diff_line.highlighted_spans.is_some(),
+            ),
         ));
     }
 }
@@ -2193,6 +2301,7 @@ mod remote_comments_side_by_side_snapshot_tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
+    use ratatui::style::{Color, Style};
     use std::path::{Path, PathBuf};
 
     struct SnapshotVcs {
@@ -2206,6 +2315,7 @@ mod remote_comments_side_by_side_snapshot_tests {
         fn get_working_tree_diff(
             &self,
             _highlighter: &SyntaxHighlighter,
+            _word_diff: bool,
         ) -> TuicrResult<Vec<DiffFile>> {
             Err(TuicrError::NoChanges)
         }
@@ -2247,6 +2357,7 @@ mod remote_comments_side_by_side_snapshot_tests {
                 old_lineno: Some(1),
                 new_lineno: Some(1),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             },
             DiffLine {
                 origin: LineOrigin::Addition,
@@ -2254,6 +2365,7 @@ mod remote_comments_side_by_side_snapshot_tests {
                 old_lineno: None,
                 new_lineno: Some(2),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             },
         ];
         let hunk = DiffHunk {
@@ -2384,6 +2496,7 @@ mod remote_comments_side_by_side_snapshot_tests {
                 old_lineno: None,
                 new_lineno: Some(n),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             })
             .collect();
         let hunks = vec![DiffHunk {
@@ -2478,6 +2591,7 @@ mod remote_comments_side_by_side_snapshot_tests {
                 old_lineno: Some(1),
                 new_lineno: None,
                 highlighted_spans: None,
+                word_diff_ranges: None,
             },
             DiffLine {
                 origin: LineOrigin::Addition,
@@ -2485,6 +2599,7 @@ mod remote_comments_side_by_side_snapshot_tests {
                 old_lineno: None,
                 new_lineno: Some(1),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             },
         ];
         let hunks = vec![DiffHunk {
@@ -2515,6 +2630,7 @@ mod remote_comments_side_by_side_snapshot_tests {
             old_lineno: Some(1),
             new_lineno: None,
             highlighted_spans: None,
+            word_diff_ranges: None,
         }];
         let hunks = vec![DiffHunk {
             header: "@@ -1,1 +0,0 @@".to_string(),
@@ -2736,6 +2852,7 @@ mod remote_comments_side_by_side_snapshot_tests {
                 old_lineno: None,
                 new_lineno: Some(i as u32 + 1),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             })
             .collect();
         let new_count = lines.len() as u32;
@@ -2789,6 +2906,239 @@ mod remote_comments_side_by_side_snapshot_tests {
         assert_eq!(
             checked, 1,
             "expected the commit message body to render exactly once, got {checked}"
+        );
+    }
+    /// A file whose hunk lines carry real word-diff ranges.
+    ///
+    /// `syntax_spans` gives each line a single syntax-colored span, which is
+    /// the shape the side-by-side cell path takes when highlighting is on;
+    /// `false` leaves the line plain.
+    fn word_diff_file(lines: &[(LineOrigin, &str)], syntax_spans: bool) -> DiffFile {
+        let contents: Vec<String> = lines.iter().map(|(_, text)| (*text).to_string()).collect();
+        let origins: Vec<LineOrigin> = lines.iter().map(|(origin, _)| *origin).collect();
+        let ranges = crate::vcs::word_diff::word_diff_ranges_for_hunk(
+            &contents,
+            &origins,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
+        );
+        let diff_lines: Vec<DiffLine> = lines
+            .iter()
+            .enumerate()
+            .map(|(idx, (origin, text))| DiffLine {
+                origin: *origin,
+                content: (*text).to_string(),
+                old_lineno: (*origin != LineOrigin::Addition).then_some(idx as u32 + 1),
+                new_lineno: (*origin != LineOrigin::Deletion).then_some(idx as u32 + 1),
+                highlighted_spans: syntax_spans
+                    .then(|| vec![(Style::default().fg(Color::Cyan), (*text).to_string())]),
+                word_diff_ranges: ranges[idx].clone(),
+            })
+            .collect();
+        let old_count = diff_lines
+            .iter()
+            .filter(|line| line.origin == LineOrigin::Deletion)
+            .count() as u32;
+        let new_count = diff_lines
+            .iter()
+            .filter(|line| line.origin == LineOrigin::Addition)
+            .count() as u32;
+        let hunks = vec![DiffHunk {
+            header: format!("@@ -1,{old_count} +1,{new_count} @@"),
+            lines: diff_lines,
+            old_start: 1,
+            old_count,
+            new_start: 1,
+            new_count,
+        }];
+        let content_hash = DiffFile::compute_content_hash(&hunks);
+        DiffFile {
+            old_path: Some(PathBuf::from("src/lib.rs")),
+            new_path: Some(PathBuf::from("src/lib.rs")),
+            status: FileStatus::Modified,
+            hunks,
+            is_binary: false,
+            is_too_large: false,
+            is_commit_message: false,
+            content_hash,
+        }
+    }
+
+    fn word_diff_pair_file(syntax_spans: bool) -> DiffFile {
+        word_diff_file(
+            &[
+                (LineOrigin::Deletion, "let x = foo;"),
+                (LineOrigin::Addition, "let x = bar;"),
+            ],
+            syntax_spans,
+        )
+    }
+
+    /// The first row and the columns covering `word` in the rendered buffer.
+    fn word_cells(buffer: &Buffer, word: &str) -> (u16, u16, u16) {
+        for y in 0..buffer.area.height {
+            let row: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect();
+            if let Some(byte_idx) = row.find(word) {
+                let start = row[..byte_idx].chars().count() as u16;
+                let end = start + word.chars().count() as u16;
+                return (start, y, end);
+            }
+        }
+        panic!("`{word}` is not on screen");
+    }
+
+    /// How many cells of the first on-screen `word` carry `emphasis_bg`.
+    fn emphasized_cells(buffer: &Buffer, word: &str, emphasis_bg: Color) -> usize {
+        let (start, y, end) = word_cells(buffer, word);
+        (start..end)
+            .filter(|&x| buffer[(x, y)].bg == emphasis_bg)
+            .count()
+    }
+
+    fn any_emphasized(buffer: &Buffer, emphasis_bgs: [Color; 2]) -> bool {
+        (0..buffer.area.height)
+            .any(|y| (0..buffer.area.width).any(|x| emphasis_bgs.contains(&buffer[(x, y)].bg)))
+    }
+
+    #[test]
+    fn should_emphasize_changed_words_in_wrapped_side_by_side() {
+        // Wrapping is the default, and it rebuilds rows from `SbsRowMeta`, so
+        // this is the branch a bare `add_*_spans` patch would have missed.
+        let mut app = make_pr_app_with(vec![word_diff_pair_file(false)]);
+        app.set_diff_wrap(true);
+        let del_emphasis = app.theme.syntax_del_bg;
+        let add_emphasis = app.theme.syntax_add_bg;
+
+        let buffer = draw_sbs(&mut app, 160, 20);
+
+        assert_eq!(emphasized_cells(&buffer, "foo", del_emphasis), 3);
+        assert_eq!(emphasized_cells(&buffer, "bar", add_emphasis), 3);
+        assert_eq!(emphasized_cells(&buffer, "let x =", del_emphasis), 0);
+    }
+
+    #[test]
+    fn should_emphasize_changed_words_without_wrapping() {
+        let mut app = make_pr_app_with(vec![word_diff_pair_file(false)]);
+        app.set_diff_wrap(false);
+        let del_emphasis = app.theme.syntax_del_bg;
+        let add_emphasis = app.theme.syntax_add_bg;
+
+        let buffer = draw_sbs(&mut app, 160, 20);
+
+        assert_eq!(emphasized_cells(&buffer, "foo", del_emphasis), 3);
+        assert_eq!(emphasized_cells(&buffer, "bar", add_emphasis), 3);
+    }
+
+    #[test]
+    fn should_emphasize_changed_words_on_syntax_highlighted_lines() {
+        // A syntax line paints `syntax_*_bg`, so the emphasis takes the other
+        // tone — the one the marker band shows.
+        let mut app = make_pr_app_with(vec![word_diff_pair_file(true)]);
+        app.set_diff_wrap(false);
+        let del_emphasis = app.theme.diff_del_bg;
+        let add_emphasis = app.theme.diff_add_bg;
+
+        let buffer = draw_sbs(&mut app, 160, 20);
+
+        assert_eq!(emphasized_cells(&buffer, "foo", del_emphasis), 3);
+        assert_eq!(emphasized_cells(&buffer, "bar", add_emphasis), 3);
+    }
+
+    #[test]
+    fn should_emphasize_changed_words_under_horizontal_scroll() {
+        // A panned row is rebuilt from `SbsRowMeta` too, so the highlight has
+        // to survive the pan rather than only the direct row build.
+        let prefix = "x".repeat(60);
+        let left = format!("{prefix} let x = foo;");
+        let right = format!("{prefix} let x = bar;");
+        let mut app = make_pr_app_with(vec![word_diff_file(
+            &[
+                (LineOrigin::Deletion, left.as_str()),
+                (LineOrigin::Addition, right.as_str()),
+            ],
+            false,
+        )]);
+        app.set_diff_wrap(false);
+        let del_emphasis = app.theme.syntax_del_bg;
+
+        app.diff_state.scroll_x = 55;
+
+        let buffer = draw_sbs(&mut app, 60, 20);
+
+        assert_eq!(emphasized_cells(&buffer, "foo", del_emphasis), 3);
+    }
+
+    #[test]
+    fn should_not_emphasize_past_the_truncation_edge() {
+        // The non-wrap plain path applies ranges to the full line and only
+        // then clamps to the cell width, so a word that sits past the edge
+        // must not leak emphasis into the visible prefix.
+        let style = Style::default();
+        let emphasis = Style::default().bg(Color::Magenta);
+        let content = format!("{}foo", "a".repeat(10));
+
+        let spans = super::plain_cell_spans(&content, style, 5, None, Some(&[(10, 13)]), emphasis);
+        assert!(
+            spans
+                .iter()
+                .all(|span| span.style.bg != Some(Color::Magenta))
+        );
+
+        // The same line, wide enough to show the word: the word carries the
+        // emphasis, the prefix does not.
+        let spans = super::plain_cell_spans(&content, style, 13, None, Some(&[(10, 13)]), emphasis);
+        assert_eq!(spans.len(), 2);
+        assert_ne!(spans[0].style.bg, Some(Color::Magenta));
+        assert_eq!(spans[1].style.bg, Some(Color::Magenta));
+    }
+
+    #[test]
+    fn should_not_emphasize_anything_when_word_diff_is_off() {
+        let mut app = make_pr_app_with(vec![word_diff_pair_file(false)]);
+        app.set_diff_wrap(true);
+        app.word_diff = false;
+        let emphasis_bgs = [app.theme.syntax_del_bg, app.theme.syntax_add_bg];
+
+        let buffer = draw_sbs(&mut app, 160, 20);
+
+        assert!(!any_emphasized(&buffer, emphasis_bgs));
+    }
+
+    #[test]
+    fn should_not_build_word_highlights_for_lines_outside_the_viewport() {
+        // Context filler: the pair has to sit in a replace region of its own,
+        // or the library's whole-block token pass has too little to pair.
+        let mut lines: Vec<(LineOrigin, String)> = (1..=60)
+            .map(|n| (LineOrigin::Context, format!("filler line {n}")))
+            .collect();
+        lines.push((LineOrigin::Deletion, "let x = foo;".to_string()));
+        lines.push((LineOrigin::Addition, "let x = bar;".to_string()));
+        // A trailing context line keeps the pair off the cursor row: the
+        // cursor-line tint repaints row backgrounds, and this test is about
+        // whether the pair is built at all.
+        lines.push((LineOrigin::Context, "tail line".to_string()));
+        let borrowed: Vec<(LineOrigin, &str)> =
+            lines.iter().map(|(o, t)| (*o, t.as_str())).collect();
+        let mut app = make_pr_app_with(vec![word_diff_file(&borrowed, false)]);
+        app.set_diff_wrap(false);
+        let emphasis_bgs = [app.theme.syntax_del_bg, app.theme.syntax_add_bg];
+
+        let buffer = draw_sbs(&mut app, 120, 12);
+        assert!(
+            !any_emphasized(&buffer, emphasis_bgs),
+            "a highlighted pair below the fold must not be built"
+        );
+
+        // Drive the cursor down to the pair the way the real loop would, so
+        // the viewport genuinely moves onto it.
+        for _ in 0..(app.total_lines() * 2) {
+            app.cursor_down(1);
+        }
+        let scrolled = draw_sbs(&mut app, 120, 12);
+        assert!(
+            any_emphasized(&scrolled, emphasis_bgs),
+            "scrolling to the pair must show its highlight"
         );
     }
 }

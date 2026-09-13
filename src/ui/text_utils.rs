@@ -261,6 +261,24 @@ pub(super) fn apply_search_highlight_spans(
         .collect()
 }
 
+/// Paints `highlight` over `ranges` of one diff line's content spans.
+///
+/// `ranges` are the byte ranges of `DiffLine::word_diff_ranges`, which are
+/// offsets into the concatenation of `spans` (that is, into the line's
+/// content). Sister of [`apply_search_highlight_pairs`]: the style is patched
+/// over the matching pieces, so a syntax foreground color survives underneath.
+/// Spans must still carry the whole line, not a truncated or padded version.
+pub(super) fn apply_word_diff_spans(
+    spans: &[(Style, String)],
+    ranges: &[(usize, usize)],
+    highlight: Style,
+) -> Vec<(Style, String)> {
+    if ranges.is_empty() {
+        return spans.to_vec();
+    }
+    split_pairs_at_ranges(spans, ranges.to_vec(), highlight)
+}
+
 fn split_pairs_at_ranges(
     pairs: &[(Style, String)],
     ranges: Vec<(usize, usize)>,
@@ -462,7 +480,7 @@ pub(super) fn wrap_spans<'a>(spans: &[Span<'a>], width: usize) -> Vec<Vec<Span<'
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::Color;
+    use ratatui::style::{Color, Modifier};
 
     fn flatten<'a>(row: &[Span<'a>]) -> Vec<(Style, String)> {
         row.iter()
@@ -602,6 +620,129 @@ mod tests {
             result,
             vec![(base.patch(hl), "match".to_string()), (eol, String::new())]
         );
+    }
+
+    #[test]
+    fn should_highlight_one_range_inside_a_plain_span() {
+        let base = Style::default().fg(Color::Red);
+        let hl = Style::default().bg(Color::Magenta);
+        let pairs = vec![(base, "let x = foo;".to_string())];
+
+        let result = apply_word_diff_spans(&pairs, &[(8, 11)], hl);
+
+        assert_eq!(
+            result,
+            vec![
+                (base, "let x = ".to_string()),
+                (base.patch(hl), "foo".to_string()),
+                (base, ";".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn should_highlight_a_range_spanning_two_syntax_spans() {
+        let red = Style::default().fg(Color::Red);
+        let blue = Style::default().fg(Color::Blue);
+        let hl = Style::default().bg(Color::Magenta);
+        let pairs = vec![(red, "let x = ".to_string()), (blue, "foo;".to_string())];
+
+        let result = apply_word_diff_spans(&pairs, &[(8, 11)], hl);
+
+        assert_eq!(
+            result,
+            vec![
+                (red, "let x = ".to_string()),
+                (blue.patch(hl), "foo".to_string()),
+                (blue, ";".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn should_highlight_a_range_inside_one_syntax_span() {
+        let blue = Style::default().fg(Color::Blue);
+        let hl = Style::default().bg(Color::Magenta);
+        let pairs = vec![(blue, "abcdef".to_string())];
+
+        let result = apply_word_diff_spans(&pairs, &[(2, 4)], hl);
+
+        assert_eq!(
+            result,
+            vec![
+                (blue, "ab".to_string()),
+                (blue.patch(hl), "cd".to_string()),
+                (blue, "ef".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn should_highlight_a_whole_line() {
+        let base = Style::default().fg(Color::Red);
+        let hl = Style::default().bg(Color::Magenta);
+        let pairs = vec![(base, "added 3".to_string())];
+
+        let result = apply_word_diff_spans(&pairs, &[(0, 7)], hl);
+
+        assert_eq!(result, vec![(base.patch(hl), "added 3".to_string())]);
+    }
+
+    #[test]
+    fn should_keep_the_syntax_foreground_under_an_emphasized_token() {
+        let base = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD);
+        let hl = Style::default().bg(Color::Magenta);
+        let pairs = vec![(base, "let x = foo;".to_string())];
+
+        let result = apply_word_diff_spans(&pairs, &[(8, 11)], hl);
+
+        let emphasized = &result[1].0;
+        assert_eq!(emphasized.fg, Some(Color::Cyan));
+        assert!(emphasized.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(emphasized.bg, Some(Color::Magenta));
+    }
+
+    #[test]
+    fn should_preserve_zero_width_spans_when_words_are_highlighted() {
+        let base = Style::default().fg(Color::Red);
+        let eol = Style::default().bg(Color::Green);
+        let hl = Style::default().bg(Color::Magenta);
+        let pairs = vec![(base, "let x = foo;".to_string()), (eol, String::new())];
+
+        let result = apply_word_diff_spans(&pairs, &[(8, 11)], hl);
+
+        assert_eq!(result.last().unwrap(), &(eol, String::new()));
+    }
+
+    #[test]
+    fn should_return_the_spans_unchanged_when_there_are_no_ranges() {
+        let base = Style::default().fg(Color::Red);
+        let ea = Style::default().fg(Color::Blue);
+        let pairs = vec![(base, "unchanged".to_string()), (ea, " text".to_string())];
+
+        let result = apply_word_diff_spans(&pairs, &[], Style::default().bg(Color::Magenta));
+
+        assert_eq!(result, pairs);
+    }
+
+    #[test]
+    fn should_apply_search_on_top_of_word_highlights() {
+        let base = Style::default().fg(Color::Red);
+        let search_hl = Style::default().bg(Color::Yellow);
+        let pairs = vec![(base, "let x = foo;".to_string())];
+
+        let word = apply_word_diff_spans(&pairs, &[(8, 11)], Style::default().bg(Color::Magenta));
+        let spans = word
+            .into_iter()
+            .map(|(style, text)| Span::styled(text, style))
+            .collect();
+
+        let result = apply_search_highlight_spans(spans, "foo", search_hl);
+
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[1].style.bg, Some(Color::Yellow));
     }
 
     #[test]

@@ -32,7 +32,11 @@ impl VcsBackend for PrNoopVcs {
         &self.info
     }
 
-    fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_working_tree_diff(
+        &self,
+        _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         Err(TuicrError::UnsupportedOperation(
             "PR mode does not read from the local working tree".to_string(),
         ))
@@ -97,7 +101,7 @@ mod tests {
         let vcs = PrNoopVcs::new(info());
         // when
         let err = vcs
-            .get_working_tree_diff(&SyntaxHighlighter::default())
+            .get_working_tree_diff(&SyntaxHighlighter::default(), true)
             .unwrap_err();
         // then
         assert!(

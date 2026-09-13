@@ -22,7 +22,11 @@ impl VcsBackend for StubVcs {
         &self.info
     }
 
-    fn get_working_tree_diff(&self, _highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_working_tree_diff(
+        &self,
+        _highlighter: &SyntaxHighlighter,
+        _word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         panic!("diff watch must not fetch through self.vcs; it opens its own backend")
     }
 
@@ -125,6 +129,7 @@ fn make_hunk(new_start: u32, new_count: u32) -> DiffHunk {
             old_lineno: Some(new_start + i),
             new_lineno: Some(new_start + i),
             highlighted_spans: None,
+            word_diff_ranges: None,
         });
     }
     DiffHunk {
@@ -356,7 +361,7 @@ fn should_report_a_failure_when_the_worker_panics() {
 
     // Mirrors `spawn_diff_watch_reload`'s worker: build the reporter, then
     // panic before answering. Silenced so the suite's output stays readable.
-    let reporter = DiffWatchReporter::new(tx, working_tree_request());
+    let reporter = DiffWatchReporter::new(tx, working_tree_request(), true);
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let panicked = std::thread::spawn(move || {
@@ -474,6 +479,7 @@ fn should_not_disturb_view_on_unchanged_result() {
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             result: Ok(None),
             change_status: None,
@@ -502,6 +508,7 @@ fn should_apply_and_report_a_changed_result() {
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
@@ -515,6 +522,43 @@ fn should_apply_and_report_a_changed_result() {
     assert_eq!(
         app.message.as_ref().map(|m| m.content.as_str()),
         Some("Reloaded 1 files")
+    );
+}
+
+#[test]
+fn should_recompute_ranges_for_a_landed_diff_parsed_with_the_old_flag() {
+    let mut app = build_app(
+        vec![make_file_with_hunks("a.rs", vec![make_hunk(1, 2)])],
+        DiffSource::WorkingTree,
+    );
+    // The user turned word diff off while the worker was still parsing with
+    // it on, so the lines it lands carry ranges for the old flag.
+    app.word_diff = false;
+    let mut landed = make_file_with_hunks("a.rs", vec![make_hunk(10, 2)]);
+    for line in &mut landed.hunks[0].lines {
+        line.word_diff_ranges = Some(vec![(0, 3)].into_boxed_slice());
+    }
+
+    let redraw = deliver(
+        &mut app,
+        working_tree_request(),
+        DiffWatchReloadEvent::Done {
+            request: working_tree_request(),
+            result: Ok(Some(vec![landed])),
+            change_status: None,
+            commits: None,
+            word_diff: true,
+        },
+    );
+
+    assert!(redraw);
+    // The landed ranges were parsed with the old flag, so they are recomputed
+    // for the current one, which is off.
+    assert!(
+        app.diff_files[0].hunks[0]
+            .lines
+            .iter()
+            .all(|line| line.word_diff_ranges.is_none())
     );
 }
 
@@ -542,6 +586,7 @@ fn should_unmark_a_reviewed_file_when_a_watch_tick_changes_it() {
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
@@ -575,6 +620,7 @@ fn should_keep_a_reviewed_file_marked_when_a_watch_tick_changes_a_different_file
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             result: Ok(Some(vec![
                 make_diff_file("a.rs", 1),
@@ -625,6 +671,7 @@ fn should_unmark_only_the_edited_hunk_when_a_watch_tick_changes_it() {
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             result: Ok(Some(vec![after])),
             change_status: None,
@@ -681,6 +728,7 @@ fn should_not_restore_a_cleared_reviewed_mark_when_the_session_watcher_runs_afte
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
@@ -728,6 +776,7 @@ fn should_discard_result_that_matches_what_is_already_on_screen() {
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             // Same files the app already holds, which is what a worker that
             // raced a `:e` reports.
@@ -766,6 +815,7 @@ fn should_discard_result_when_diff_source_changed_since_spawn() {
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
@@ -794,6 +844,7 @@ fn should_discard_result_when_commit_selection_changed_since_spawn() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
@@ -815,6 +866,7 @@ fn should_discard_result_delivered_outside_normal_mode() {
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
@@ -835,6 +887,7 @@ fn should_warn_once_on_repeated_identical_failure() {
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             result: Err("boom".to_string()),
             change_status: None,
@@ -854,6 +907,7 @@ fn should_warn_once_on_repeated_identical_failure() {
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             result: Err("boom".to_string()),
             change_status: None,
@@ -867,6 +921,7 @@ fn should_warn_once_on_repeated_identical_failure() {
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             result: Err("boom".to_string()),
             change_status: None,
@@ -880,6 +935,7 @@ fn should_warn_once_on_repeated_identical_failure() {
         &mut app,
         working_tree_request(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: working_tree_request(),
             result: Ok(Some(vec![make_diff_file("a.rs", 2)])),
             change_status: None,
@@ -1087,6 +1143,7 @@ fn should_install_fresh_commits_from_a_watch_result_when_nothing_is_narrowed() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             change_status: None,
@@ -1127,6 +1184,7 @@ fn should_refresh_the_commit_pane_and_move_a_narrowing_with_it() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             change_status: None,
@@ -1173,6 +1231,7 @@ fn should_leave_the_commit_pane_alone_when_the_narrowed_commit_is_gone() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             change_status: None,
@@ -1223,6 +1282,7 @@ fn should_install_fresh_commits_when_only_staged_and_unstaged_are_selected() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             change_status: None,
@@ -1270,6 +1330,7 @@ fn should_keep_the_staged_and_unstaged_rows_when_installing_fresh_commits() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             change_status: None,
@@ -1320,6 +1381,7 @@ fn should_add_the_staged_row_when_a_file_is_staged_mid_review() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             commits: None,
@@ -1363,6 +1425,7 @@ fn should_drop_the_unstaged_row_when_the_last_unstaged_change_is_staged() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             commits: None,
@@ -1397,6 +1460,7 @@ fn should_keep_the_pane_order_when_a_synthetic_row_appears() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             commits: None,
@@ -1435,6 +1499,7 @@ fn should_leave_the_synthetic_rows_alone_when_no_change_status_arrives() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             commits: None,
@@ -1472,6 +1537,7 @@ fn should_drop_the_cached_selection_diffs_when_the_pane_shifts() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             commits: Some(vec![
@@ -1517,6 +1583,7 @@ fn should_not_redraw_when_a_second_tick_reports_the_same_change_status() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request: request.clone(),
             result: Ok(None),
             commits: None,
@@ -1529,6 +1596,7 @@ fn should_not_redraw_when_a_second_tick_reports_the_same_change_status() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             commits: None,
@@ -1561,6 +1629,7 @@ fn should_apply_fresh_commits_and_a_new_synthetic_row_from_one_tick() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             commits: Some(vec![watch_commit("c2"), watch_commit("c1")]),
@@ -1602,6 +1671,7 @@ fn should_keep_the_cursor_inside_a_pane_that_shrank() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             change_status: None,
@@ -1635,6 +1705,7 @@ fn should_keep_the_selection_inside_a_pane_that_shrank() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             change_status: None,
@@ -1676,6 +1747,7 @@ fn should_report_no_change_when_the_fetched_commits_match_the_pane() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             change_status: None,
@@ -1711,6 +1783,7 @@ fn should_not_empty_the_pane_when_the_fetch_returns_no_commits() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             change_status: None,
@@ -1744,6 +1817,7 @@ fn should_widen_a_whole_pane_selection_when_commits_arrive() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             change_status: None,
@@ -1786,6 +1860,7 @@ fn should_follow_the_same_commit_when_rows_shift_beneath_the_cursor() {
         &mut app,
         request.clone(),
         DiffWatchReloadEvent::Done {
+            word_diff: true,
             request,
             result: Ok(None),
             change_status: None,

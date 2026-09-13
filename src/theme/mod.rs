@@ -186,7 +186,7 @@ impl Theme {
             // Diff colors - subtle backgrounds, dark text
             // Key: backgrounds should be very light, text should be dark
             diff_add: Color::Rgb(0, 80, 0),         // Dark green text
-            diff_add_bg: Color::Rgb(220, 255, 220), // Very light green bg
+            diff_add_bg: Color::Rgb(200, 255, 211), // Very light green bg
             diff_del: Color::Rgb(120, 0, 0),        // Dark red text
             diff_del_bg: Color::Rgb(255, 240, 240), // Very light pink bg
             diff_context: Color::Rgb(0, 0, 0),      // Black for max readability
@@ -268,9 +268,9 @@ impl Theme {
             fg_dim: base1,
 
             diff_add: Color::Rgb(0, 80, 0),
-            diff_add_bg: Color::Rgb(222, 240, 205),
+            diff_add_bg: Color::Rgb(202, 237, 191),
             diff_del: Color::Rgb(140, 0, 0),
-            diff_del_bg: Color::Rgb(252, 225, 224),
+            diff_del_bg: Color::Rgb(251, 204, 221),
             diff_context: base00,
             diff_hunk_header: blue,
             expanded_context_fg: base1,
@@ -341,9 +341,9 @@ impl Theme {
             fg_dim: base01,
 
             diff_add: Color::Rgb(80, 220, 120),
-            diff_add_bg: Color::Rgb(0, 60, 20),
+            diff_add_bg: Color::Rgb(0, 80, 10),
             diff_del: Color::Rgb(240, 90, 90),
-            diff_del_bg: Color::Rgb(70, 0, 0),
+            diff_del_bg: Color::Rgb(91, 0, 0),
             diff_context: base0,
             diff_hunk_header: blue,
             expanded_context_fg: base01,
@@ -717,9 +717,9 @@ impl Theme {
             fg_dim: Color::Rgb(110, 119, 129),
 
             diff_add: Color::Rgb(26, 127, 55),
-            diff_add_bg: Color::Rgb(230, 255, 236),
+            diff_add_bg: Color::Rgb(210, 255, 221),
             diff_del: Color::Rgb(207, 34, 46),
-            diff_del_bg: Color::Rgb(255, 235, 233),
+            diff_del_bg: Color::Rgb(255, 216, 213),
             diff_context: Color::Rgb(31, 35, 40),
             diff_hunk_header: Color::Rgb(9, 105, 218),
             expanded_context_fg: Color::Rgb(110, 119, 129),
@@ -777,9 +777,9 @@ impl Theme {
             fg_dim: Color::Rgb(139, 148, 158),
 
             diff_add: Color::Rgb(63, 185, 80),
-            diff_add_bg: Color::Rgb(16, 35, 28),
+            diff_add_bg: Color::Rgb(19, 55, 33),
             diff_del: Color::Rgb(248, 81, 73),
-            diff_del_bg: Color::Rgb(48, 27, 31),
+            diff_del_bg: Color::Rgb(69, 33, 35),
             diff_context: Color::Rgb(230, 237, 243),
             diff_hunk_header: Color::Rgb(88, 166, 255),
             expanded_context_fg: Color::Rgb(139, 148, 158),
@@ -1060,6 +1060,8 @@ impl Theme {
             purple: rgb(211, 134, 155),
             bg_red: rgb(64, 33, 32),
             bg_green: rgb(52, 56, 27),
+            diff_red: rgb(85, 33, 32),
+            diff_green: rgb(71, 76, 22),
         };
         gruvbox_theme(flavor)
     }
@@ -1084,6 +1086,8 @@ impl Theme {
             purple: rgb(143, 63, 113),
             bg_red: rgb(240, 222, 222),
             bg_green: rgb(228, 236, 213),
+            diff_red: rgb(231, 201, 205),
+            diff_green: rgb(207, 227, 211),
         };
         gruvbox_theme(flavor)
     }
@@ -1173,11 +1177,11 @@ impl Theme {
         everforest_theme(EverforestFlavor {
             dark: true,
             bg0: rgb(45, 53, 59),       // #2d353b
+            bg_red: rgb(81, 64, 69),    // #514045
+            bg_green: rgb(66, 80, 71),  // #425047
             bg1: rgb(52, 63, 68),       // #343f44
             bg3: rgb(71, 82, 88),       // #475258
             bg5: rgb(86, 99, 95),       // #56635f
-            bg_red: rgb(81, 64, 69),    // #514045
-            bg_green: rgb(66, 80, 71),  // #425047
             fg: rgb(211, 198, 170),     // #d3c6aa
             grey0: rgb(122, 132, 120),  // #7a8478
             grey1: rgb(133, 146, 137),  // #859289
@@ -1200,11 +1204,11 @@ impl Theme {
         everforest_theme(EverforestFlavor {
             dark: false,
             bg0: rgb(253, 246, 227),      // #fdf6e3
+            bg_red: rgb(253, 227, 218),   // #fde3da
+            bg_green: rgb(240, 241, 210), // #f0f1d2
             bg1: rgb(244, 240, 217),      // #f4f0d9
             bg3: rgb(230, 226, 204),      // #e6e2cc
             bg5: rgb(189, 195, 175),      // #bdc3af
-            bg_red: rgb(253, 227, 218),   // #fde3da
-            bg_green: rgb(240, 241, 210), // #f0f1d2
             fg: rgb(92, 106, 114),        // #5c6a72
             grey0: rgb(166, 176, 160),    // #a6b0a0
             grey1: rgb(147, 159, 145),    // #939f91
@@ -1267,12 +1271,12 @@ struct NordFlavor {
 #[derive(Clone, Copy)]
 struct EverforestFlavor {
     dark: bool,
+    bg_red: Color,
+    bg_green: Color,
     bg0: Color,
     bg1: Color,
     bg3: Color,
     bg5: Color,
-    bg_red: Color,
-    bg_green: Color,
     fg: Color,
     grey0: Color,
     grey1: Color,
@@ -1290,6 +1294,8 @@ struct EverforestFlavor {
 #[derive(Clone, Copy)]
 struct GruvboxFlavor {
     dark: bool,
+    diff_green: Color,
+    diff_red: Color,
     bg0: Color,
     bg1: Color,
     bg4: Color,
@@ -1432,9 +1438,9 @@ fn gruvbox_theme(flavor: GruvboxFlavor) -> Theme {
 
         // Diff colors
         diff_add: flavor.green,
-        diff_add_bg: flavor.bg_green,
+        diff_add_bg: flavor.diff_green,
         diff_del: flavor.red,
-        diff_del_bg: flavor.bg_red,
+        diff_del_bg: flavor.diff_red,
         diff_context: flavor.fg0,
         diff_hunk_header: flavor.blue,
         expanded_context_fg: flavor.grey1,
@@ -1646,7 +1652,7 @@ pub enum ThemeArg {
     EverforestLight,
 }
 
-const THEME_CHOICES: [(&str, ThemeArg); 24] = [
+pub(crate) const THEME_CHOICES: [(&str, ThemeArg); 24] = [
     ("dark", ThemeArg::Dark),
     ("light", ThemeArg::Light),
     ("ayu-light", ThemeArg::AyuLight),

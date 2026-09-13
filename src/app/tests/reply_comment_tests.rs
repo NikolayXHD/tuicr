@@ -148,6 +148,7 @@ impl VcsBackend for StubVcs {
     fn get_working_tree_diff(
         &self,
         _hl: &crate::syntax::SyntaxHighlighter,
+        _word_diff: bool,
     ) -> crate::error::Result<Vec<DiffFile>> {
         Ok(Vec::new())
     }
@@ -178,6 +179,7 @@ fn line(content: &str, new: u32) -> DiffLine {
         old_lineno: None,
         new_lineno: Some(new),
         highlighted_spans: None,
+        word_diff_ranges: None,
     }
 }
 

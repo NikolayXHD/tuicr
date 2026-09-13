@@ -243,6 +243,7 @@ mod tests {
             old_lineno: Some(1),
             new_lineno: Some(1),
             highlighted_spans: None,
+            word_diff_ranges: None,
         }
     }
 

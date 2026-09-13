@@ -434,6 +434,7 @@ mod tests {
         fn get_working_tree_diff(
             &self,
             _highlighter: &SyntaxHighlighter,
+            _word_diff: bool,
         ) -> TuicrResult<Vec<DiffFile>> {
             Err(TuicrError::NoChanges)
         }
@@ -454,6 +455,7 @@ mod tests {
                     old_lineno: Some(n),
                     new_lineno: Some(n),
                     highlighted_spans: None,
+                    word_diff_ranges: None,
                 })
                 .collect())
         }
@@ -490,6 +492,7 @@ mod tests {
                     old_lineno: Some(30),
                     new_lineno: Some(30),
                     highlighted_spans: None,
+                    word_diff_ranges: None,
                 },
                 DiffLine {
                     origin: LineOrigin::Deletion,
@@ -497,6 +500,7 @@ mod tests {
                     old_lineno: Some(31),
                     new_lineno: None,
                     highlighted_spans: None,
+                    word_diff_ranges: None,
                 },
                 DiffLine {
                     origin: LineOrigin::Addition,
@@ -504,6 +508,7 @@ mod tests {
                     old_lineno: None,
                     new_lineno: Some(31),
                     highlighted_spans: None,
+                    word_diff_ranges: None,
                 },
                 DiffLine {
                     origin: LineOrigin::Addition,
@@ -511,6 +516,7 @@ mod tests {
                     old_lineno: None,
                     new_lineno: Some(32),
                     highlighted_spans: None,
+                    word_diff_ranges: None,
                 },
             ],
             old_start: 30,
@@ -526,6 +532,7 @@ mod tests {
                 old_lineno: Some(100),
                 new_lineno: Some(100),
                 highlighted_spans: None,
+                word_diff_ranges: None,
             }],
             old_start: 100,
             old_count: 1,

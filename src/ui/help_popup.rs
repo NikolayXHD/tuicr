@@ -865,6 +865,13 @@ pub fn render_help(frame: &mut Frame, app: &mut App) {
         ]),
         Line::from(vec![
             Span::styled(
+                "  :set word-diff",
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  Highlight changed words (noword-diff hides, word-diff! toggles)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 "  :clear    ",
                 Style::default().add_modifier(Modifier::BOLD),
             ),

@@ -922,6 +922,10 @@ pub enum DiffWatchReloadEvent {
         /// carry. `None` means the backend could not say, and the rows are
         /// left exactly as they are.
         change_status: Option<VcsChangeStatus>,
+        /// The `word_diff` flag the worker parsed this diff with. The user can
+        /// toggle it while the worker runs, so the main thread re-applies the
+        /// ranges when the landed flag no longer matches.
+        word_diff: bool,
     },
 }
 
@@ -1138,6 +1142,17 @@ pub struct App {
     pub focused_panel: FocusedPanel,
     pub diff_view_mode: DiffViewMode,
     pub relative_line_numbers: bool,
+    /// Word-level highlight of changed tokens inside paired diff lines. Lives
+    /// here, not on `DiffState`, because every load path resets `DiffState` and
+    /// a `:set` toggle would silently revert. Startup value comes from config
+    /// via `AppStartupOptions`; a parse only computes ranges when this is on,
+    /// and the renderers gate on it too. Defaults to `true`.
+    pub word_diff: bool,
+    /// The similarity a replaced region must reach before `similar` refines it
+    /// into per-token emphasis (config `word_diff_min_ratio`, the library's
+    /// `0.5` by default). Fixed for the session: unlike the flag above it has
+    /// no command, so it is read once and carried to the backends.
+    pub word_diff_min_ratio: f32,
     /// Which side the cursor targets in side-by-side view (old/left vs
     /// new/right). Drives the `▶` caret placement and the side a new line
     /// comment attaches to. Ignored in unified view. Defaults to `New`.
@@ -1748,10 +1763,11 @@ pub(crate) enum CommentLocation {
 /// What `detect_vcs` needs to open a backend. Bundled because these two
 /// always travel together: they are chosen once at startup and then replayed
 /// verbatim by the diff-watch worker when it opens its own backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct VcsOpenOptions {
     git_backend_preference: GitBackendPreference,
     diff_whitespace_mode: DiffWhitespaceMode,
+    word_diff_min_ratio: f32,
 }
 
 impl Default for VcsOpenOptions {
@@ -1761,6 +1777,7 @@ impl Default for VcsOpenOptions {
         Self {
             git_backend_preference: GitBackendPreference::Libgit2,
             diff_whitespace_mode: DiffWhitespaceMode::default(),
+            word_diff_min_ratio: crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         }
     }
 }
@@ -1779,6 +1796,14 @@ pub struct AppStartupOptions<'a> {
     pub show_pr_comments: bool,
     pub git_backend_preference: GitBackendPreference,
     pub diff_whitespace_mode: DiffWhitespaceMode,
+    /// Word-level highlight of changed tokens in paired diff lines (config
+    /// `word_diff`, default `true`). Carried into `App::new` because the
+    /// startup paths (`-r`, `--file`, PR target) materialize their first diff
+    /// before `main` applies the rest of the config.
+    pub word_diff: bool,
+    /// `similar`'s region threshold for the highlight above (config
+    /// `word_diff_min_ratio`). Carried like `word_diff` for the same reason.
+    pub word_diff_min_ratio: f32,
     /// Which commits are selected when a multi-commit review first opens.
     pub commit_selection: CommitSelectionStart,
     /// Direct PR target (`tuicr pr <target>`). Mutually exclusive with the
@@ -1797,6 +1822,7 @@ impl AppStartupOptions<'_> {
         VcsOpenOptions {
             git_backend_preference: self.git_backend_preference,
             diff_whitespace_mode: self.diff_whitespace_mode,
+            word_diff_min_ratio: self.word_diff_min_ratio,
         }
     }
 }

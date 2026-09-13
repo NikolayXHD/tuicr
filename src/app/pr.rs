@@ -423,7 +423,12 @@ impl App {
             Some(root) => crate::tuicrignore::filter_file_patches(root, patches),
             None => patches,
         };
-        let parsed = match parse_file_patches(patches, highlighter) {
+        let parsed = match parse_file_patches(
+            patches,
+            highlighter,
+            self.word_diff,
+            self.word_diff_min_ratio,
+        ) {
             Ok(files) => files,
             Err(TuicrError::NoChanges) => Vec::new(),
             Err(e) => return Err(e),
@@ -572,6 +577,8 @@ impl App {
             pr_info,
             local_checkout.as_deref(),
             highlighter,
+            self.word_diff,
+            self.word_diff_min_ratio,
         )?;
 
         let head_changed = opened.details.head_sha != request.head_sha;
@@ -674,6 +681,8 @@ impl App {
             target,
             local_checkout.as_deref(),
             highlighter,
+            self.word_diff,
+            self.word_diff_min_ratio,
         )?;
 
         let head_changed = opened.details.head_sha != current.key.head_sha;
@@ -1026,6 +1035,8 @@ impl App {
             pr_info,
             local_checkout.as_deref(),
             highlighter,
+            self.word_diff,
+            self.word_diff_min_ratio,
         )?;
         let opened = Self::opened_pr_with_persisted_session(opened)?;
         let backend = create_forge_backend(
@@ -1259,6 +1270,8 @@ impl App {
             target,
             local_checkout.as_deref(),
             highlighter,
+            self.word_diff,
+            self.word_diff_min_ratio,
         )?;
         let opened = Self::opened_pr_with_persisted_session(opened)?;
         // Sync thread + summary fetch — tests assert on

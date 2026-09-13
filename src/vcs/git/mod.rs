@@ -155,15 +155,17 @@ impl GitBackend {
     pub fn discover(
         preference: GitBackendPreference,
         whitespace_mode: DiffWhitespaceMode,
+        word_diff_min_ratio: f32,
     ) -> Result<Self> {
         let cwd = std::env::current_dir().map_err(|_| TuicrError::NotARepository)?;
-        Self::discover_from(&cwd, preference, whitespace_mode)
+        Self::discover_from(&cwd, preference, whitespace_mode, word_diff_min_ratio)
     }
 
     fn discover_from(
         cwd: &Path,
         preference: GitBackendPreference,
         whitespace_mode: DiffWhitespaceMode,
+        word_diff_min_ratio: f32,
     ) -> Result<Self> {
         // libgit2 doesn't support reftable or split index repositories, so we fallback to cli
         // TODO: remove reftable fallback logic when libgit2 supports it as part of https://github.com/libgit2/libgit2/issues/5352
@@ -175,15 +177,21 @@ impl GitBackend {
             return Ok(Self::Cli(GitCliBackend::discover_from(
                 cwd,
                 whitespace_mode,
+                word_diff_min_ratio,
             )?));
         }
 
-        let backend = Self::Libgit2(Libgit2Backend::discover_from(cwd, whitespace_mode)?);
+        let backend = Self::Libgit2(Libgit2Backend::discover_from(
+            cwd,
+            whitespace_mode,
+            word_diff_min_ratio,
+        )?);
         let repo_mode = GitRepoMode::detect(&backend.info().root_path)?;
         if repo_mode.is_sparse_checkout() && !backend.supports_sparse_checkout() {
             return Ok(Self::Cli(GitCliBackend::discover_from(
                 cwd,
                 whitespace_mode,
+                word_diff_min_ratio,
             )?));
         }
 
@@ -268,24 +276,36 @@ impl VcsBackend for GitBackend {
         }
     }
 
-    fn get_working_tree_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_working_tree_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         match self {
-            Self::Libgit2(backend) => backend.get_working_tree_diff(highlighter),
-            Self::Cli(backend) => backend.get_working_tree_diff(highlighter),
+            Self::Libgit2(backend) => backend.get_working_tree_diff(highlighter, word_diff),
+            Self::Cli(backend) => backend.get_working_tree_diff(highlighter, word_diff),
         }
     }
 
-    fn get_staged_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_staged_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         match self {
-            Self::Libgit2(backend) => backend.get_staged_diff(highlighter),
-            Self::Cli(backend) => backend.get_staged_diff(highlighter),
+            Self::Libgit2(backend) => backend.get_staged_diff(highlighter, word_diff),
+            Self::Cli(backend) => backend.get_staged_diff(highlighter, word_diff),
         }
     }
 
-    fn get_unstaged_diff(&self, highlighter: &SyntaxHighlighter) -> Result<Vec<DiffFile>> {
+    fn get_unstaged_diff(
+        &self,
+        highlighter: &SyntaxHighlighter,
+        word_diff: bool,
+    ) -> Result<Vec<DiffFile>> {
         match self {
-            Self::Libgit2(backend) => backend.get_unstaged_diff(highlighter),
-            Self::Cli(backend) => backend.get_unstaged_diff(highlighter),
+            Self::Libgit2(backend) => backend.get_unstaged_diff(highlighter, word_diff),
+            Self::Cli(backend) => backend.get_unstaged_diff(highlighter, word_diff),
         }
     }
 
@@ -359,10 +379,15 @@ impl VcsBackend for GitBackend {
         &self,
         revision_range: &ResolvedRevisionRange<'_>,
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         match self {
-            Self::Libgit2(backend) => backend.get_commit_range_diff(revision_range, highlighter),
-            Self::Cli(backend) => backend.get_commit_range_diff(revision_range, highlighter),
+            Self::Libgit2(backend) => {
+                backend.get_commit_range_diff(revision_range, highlighter, word_diff)
+            }
+            Self::Cli(backend) => {
+                backend.get_commit_range_diff(revision_range, highlighter, word_diff)
+            }
         }
     }
 
@@ -377,13 +402,14 @@ impl VcsBackend for GitBackend {
         &self,
         commit_ids: &[String],
         highlighter: &SyntaxHighlighter,
+        word_diff: bool,
     ) -> Result<Vec<DiffFile>> {
         match self {
             Self::Libgit2(backend) => {
-                backend.get_working_tree_with_commits_diff(commit_ids, highlighter)
+                backend.get_working_tree_with_commits_diff(commit_ids, highlighter, word_diff)
             }
             Self::Cli(backend) => {
-                backend.get_working_tree_with_commits_diff(commit_ids, highlighter)
+                backend.get_working_tree_with_commits_diff(commit_ids, highlighter, word_diff)
             }
         }
     }
@@ -448,6 +474,7 @@ mod tests {
             root,
             GitBackendPreference::Libgit2,
             DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("failed to discover backend");
 
@@ -473,6 +500,7 @@ mod tests {
             root,
             GitBackendPreference::Libgit2,
             DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("failed to discover backend");
 
@@ -496,6 +524,7 @@ mod tests {
             root,
             GitBackendPreference::Libgit2,
             DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("reftable repo should open via CLI fallback");
 
@@ -517,6 +546,7 @@ mod tests {
             root,
             GitBackendPreference::Libgit2,
             DiffWhitespaceMode::Normal,
+            crate::vcs::word_diff::DEFAULT_REGION_MIN_RATIO,
         )
         .expect("split-index repo should open via CLI fallback");
 
